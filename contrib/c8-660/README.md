@@ -64,6 +64,8 @@ sh contrib/c8-660/collect.sh /tmp/c8-660-25.12.7
 
 信号、历史质量和用量都画在同一把 24 格的刻度上：颜色越深（深色主题下越亮）越好或越多，红针只表示此刻。
 
+界面的设计稿和取舍说明在 [design](design/README.md)，不参与固件编译。
+
 ### 复用蜂窝管理界面
 
 `luci-lib-cellular-ui` 提供独立的 LuCI 展示组件，通过 `'require cellular.ui-kit as Kit';` 加载：
