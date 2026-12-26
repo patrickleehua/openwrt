@@ -106,10 +106,37 @@ xiaomi_initial_setup()
 	esac
 }
 
+c8_660_check_image() {
+	local model="$(board_name)" size archive
+	case "$model" in
+		nradio,c8-660) size=$((0x1da80000)); archive=nradio_c8-660 ;;
+		nradio,c8-660-64m) size=$((0x04000000)); archive=nradio_c8-660-64m ;;
+		*) return 1 ;;
+	esac
+	local idx="$(find_mtd_index ubi)"
+	local part="/sys/class/mtd/mtd$idx"
+	if [ -z "$idx" ] || [ "$(cat "$part/offset")" != "$((0x580000))" ] ||
+	   [ "$(cat "$part/size")" != "$size" ] ||
+	   [ "$(cat /sys/class/ubi/ubi0/mtd_num)" != "$idx" ] ||
+	   [ -n "$(find_mtd_index ubi_oem)" ] || [ -n "$(find_mtd_index app_data)" ]; then
+		echo "C8-660 single-UBI partition layout could not be verified."
+		return 1
+	fi
+	if [ "$(tar -xOf "$1" "sysupgrade-$archive/CONTROL" 2>/dev/null)" != "BOARD=$archive" ]; then
+		echo "Expected a C8-660 sysupgrade archive."
+		return 1
+	fi
+	nand_do_platform_check "$model" "$1"
+}
+
 platform_do_upgrade() {
 	local board=$(board_name)
 
 	case "$board" in
+	nradio,c8-660|nradio,c8-660-64m)
+		c8_660_check_image "$1" || return 1
+		nand_do_upgrade "$1"
+		;;
 	abt,asr3000|\
 	acer,predator-w6x-ubootmod|\
 	asus,zenwifi-bt8-ubootmod|\
@@ -353,6 +380,10 @@ platform_check_image() {
 	[ "$#" -gt 1 ] && return 1
 
 	case "$board" in
+	nradio,c8-660|nradio,c8-660-64m)
+		c8_660_check_image "$1"
+		return $?
+		;;
 	abt,asr3000|\
 	acer,predator-w6x-ubootmod|\
 	asus,zenwifi-bt8-ubootmod|\

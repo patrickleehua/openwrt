@@ -1,0 +1,20 @@
+{
+  "listen": "0.0.0.0",
+  "port": 8787,
+  "tls_cert": "/etc/letsencrypt/live/relay.example.com/fullchain.pem",
+  "tls_key": "/etc/letsencrypt/live/relay.example.com/privkey.pem",
+  "data_dir": "/var/lib/c8-netopt-relay",
+  "tokens": {
+    "把 relay.py token 生成的令牌填在这里": ["d:设备页显示的设备代号，或改成 \"*\" 允许任何设备"]
+  },
+  "provider": {
+    "protocol": "anthropic_messages",
+    "base_url": "https://api.anthropic.com",
+    "api_key_env": "ANTHROPIC_API_KEY",
+    "model": "claude-opus-5-5",
+    "effort": "low",
+    "max_tokens": 1024,
+    "json_mode": "prompt",
+    "timeout": 120
+  }
+}

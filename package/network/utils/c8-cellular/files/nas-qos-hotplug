@@ -1,0 +1,3 @@
+#!/bin/sh
+[ "$INTERFACE" = cellular ] && [ "$ACTION" = ifdown ] || exit 0
+rm -f /var/run/c8-cellular/nas-qos

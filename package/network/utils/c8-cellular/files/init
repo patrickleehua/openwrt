@@ -1,0 +1,24 @@
+#!/bin/sh /etc/rc.common
+USE_PROCD=1
+START=98
+start_service() {
+	case "$(cat /tmp/sysinfo/board_name)" in
+		nradio,c8-660|nradio,c8-660-64m) ;;
+		*) return 0 ;;
+	esac
+	procd_open_instance modem
+	procd_set_param command /usr/bin/python3 /usr/lib/c8/cellular.py monitor
+	procd_set_param respawn
+	procd_close_instance
+	procd_open_instance extras
+	procd_set_param command /usr/bin/python3 /usr/lib/c8/extras.py monitor
+	procd_set_param respawn
+	procd_set_param term_timeout 15
+	procd_close_instance
+	# Stays idle until enabled in LuCI; a clean stop writes the daily statistics checkpoint.
+	procd_open_instance optimizer
+	procd_set_param command /usr/bin/python3 /usr/lib/c8/optimizer.py monitor
+	procd_set_param respawn
+	procd_set_param term_timeout 15
+	procd_close_instance
+}

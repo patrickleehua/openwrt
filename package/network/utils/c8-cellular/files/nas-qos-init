@@ -1,0 +1,14 @@
+#!/bin/sh /etc/rc.common
+USE_PROCD=1
+START=19
+start_service() {
+	case "$(cat /tmp/sysinfo/board_name)" in
+		nradio,c8-660|nradio,c8-660-64m) ;;
+		*) return 0 ;;
+	esac
+	procd_open_instance
+	procd_set_param command /usr/bin/python3 /usr/lib/c8/nas_qos.py
+	procd_set_param term_timeout 8
+	procd_set_param respawn
+	procd_close_instance
+}

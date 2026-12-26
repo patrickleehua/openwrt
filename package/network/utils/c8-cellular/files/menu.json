@@ -1,0 +1,218 @@
+{
+	"admin/home": {
+		"title": "状态看板",
+		"order": 5,
+		"action": {
+			"type": "view",
+			"path": "c8cell_home"
+		},
+		"depends": {
+			"acl": [
+				"c8-cellular"
+			]
+		}
+	},
+	"admin/network/c8cell": {
+		"action": {
+			"type": "alias",
+			"path": "admin/home"
+		},
+		"depends": {
+			"acl": [
+				"c8-cellular"
+			]
+		}
+	},
+	"admin/cellular": {
+		"title": "蜂窝",
+		"order": 35,
+		"action": {
+			"type": "firstchild"
+		},
+		"depends": {
+			"acl": [
+				"c8-cellular"
+			]
+		}
+	},
+	"admin/cellular/overview": {
+		"action": {
+			"type": "alias",
+			"path": "admin/home"
+		},
+		"depends": {
+			"acl": [
+				"c8-cellular"
+			]
+		}
+	},
+	"admin/cellular/sim": {
+		"title": "双 SIM 卡",
+		"order": 10,
+		"action": {
+			"type": "view",
+			"path": "c8cell_sim"
+		},
+		"depends": {
+			"acl": [
+				"c8-cellular"
+			]
+		}
+	},
+	"admin/cellular/locks": {
+		"title": "网络锁定",
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "c8cell_locks"
+		},
+		"depends": {
+			"acl": [
+				"c8-cellular"
+			]
+		}
+	},
+	"admin/cellular/optimizer": {
+		"title": "智能优化",
+		"order": 22,
+		"action": {
+			"type": "view",
+			"path": "c8cell_optimizer"
+		},
+		"depends": {
+			"acl": [
+				"c8-cellular"
+			]
+		}
+	},
+	"admin/cellular/placement": {
+		"title": "摆放向导",
+		"order": 24,
+		"action": {
+			"type": "view",
+			"path": "c8cell_placement"
+		},
+		"depends": {
+			"acl": [
+				"c8-cellular"
+			]
+		}
+	},
+	"admin/cellular/sms": {
+		"title": "短信",
+		"order": 30,
+		"action": {
+			"type": "view",
+			"path": "c8cell_sms"
+		},
+		"depends": {
+			"acl": [
+				"c8-cellular"
+			]
+		}
+	},
+	"admin/cellular/sms-forward": {
+		"title": "短信转发",
+		"order": 40,
+		"action": {
+			"type": "view",
+			"path": "c8cell_sms_forward"
+		},
+		"depends": {
+			"acl": [
+				"c8-cellular"
+			]
+		}
+	},
+	"admin/cellular/at": {
+		"title": "AT 终端",
+		"order": 50,
+		"action": {
+			"type": "view",
+			"path": "c8cell_at"
+		},
+		"depends": {
+			"acl": [
+				"c8-cellular"
+			]
+		}
+	},
+	"admin/cellular/ttl": {
+		"title": "TTL",
+		"order": 60,
+		"action": {
+			"type": "view",
+			"path": "c8cell_ttl"
+		},
+		"depends": {
+			"acl": [
+				"c8-cellular"
+			]
+		}
+	},
+	"admin/cellular/device": {
+		"title": "设备管理",
+		"order": 70,
+		"action": {
+			"type": "view",
+			"path": "c8cell_device"
+		},
+		"depends": {
+			"acl": [
+				"c8-cellular"
+			]
+		}
+	},
+	"admin/cellular/settings": {
+		"title": "适配设置",
+		"order": 80,
+		"action": {
+			"type": "view",
+			"path": "c8cell_settings"
+		},
+		"depends": {
+			"acl": [
+				"c8-cellular"
+			]
+		}
+	},
+	"admin/cellular/traffic": {
+		"title": "流量统计",
+		"order": 90,
+		"action": {
+			"type": "view",
+			"path": "c8cell_traffic"
+		},
+		"depends": {
+			"acl": [
+				"c8-cellular"
+			]
+		}
+	},
+	"admin/cellular/simcard": {
+		"title": "SIM 卡设置",
+		"order": 100,
+		"action": {
+			"type": "view",
+			"path": "c8cell_simcard"
+		},
+		"depends": {
+			"acl": [
+				"c8-cellular"
+			]
+		}
+	},
+	"admin/system/c8terminal": {
+		"title": "终端",
+		"order": 80,
+		"action": {
+			"type": "view",
+			"path": "c8cell_terminal"
+		},
+		"depends": {
+			"acl": [
+				"c8-terminal"
+			]
+		}
+	}
+}

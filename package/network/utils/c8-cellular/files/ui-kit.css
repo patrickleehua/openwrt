@@ -1,0 +1,145 @@
+.cellular-ui {
+	/* Applications can set --cellular-ui-* on this element or an ancestor. */
+	--cell-surface: var(--cellular-ui-surface, var(--surface, var(--background-color-high, Canvas)));
+	--cell-surface-alt: var(--cellular-ui-surface-alt, var(--surface-alt, var(--background-color-medium, Canvas)));
+	--cell-text: var(--cellular-ui-text, var(--text, var(--text-color-highest, CanvasText)));
+	--cell-muted: var(--cellular-ui-muted, var(--text-muted, var(--text-color-high, CanvasText)));
+	--cell-border: var(--cellular-ui-border, var(--hairline, var(--border-color-medium, GrayText)));
+	--cell-brand: var(--cellular-ui-accent, var(--brand, var(--primary-color-high, LinkText)));
+	--cell-success: var(--success, var(--success-color-high, #15803d));
+	--cell-warning: var(--warning, var(--warn-color-high, #b45309));
+	--cell-danger: var(--danger, var(--error-color-high, #be123c));
+	--cell-radius: var(--cellular-ui-radius, .7rem);
+	--cell-gap: var(--cellular-ui-gap, .8rem);
+	--cell-padding: var(--cellular-ui-padding, 1rem);
+	color: var(--cell-text);
+	min-width: 0;
+}
+
+.cellular-ui [data-tone="neutral"] { --cell-tone: var(--cell-muted); }
+.cellular-ui [data-tone="success"] { --cell-tone: var(--cell-success); }
+.cellular-ui [data-tone="info"] { --cell-tone: var(--cell-brand); }
+.cellular-ui [data-tone="warning"] { --cell-tone: var(--cell-warning); }
+.cellular-ui [data-tone="danger"] { --cell-tone: var(--cell-danger); }
+.cellular-ui .cellular-ui-muted { color: var(--cell-muted); }
+
+.cellular-ui .cellular-ui-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+	align-items: stretch;
+	gap: var(--cell-gap);
+}
+
+.cellular-ui .cellular-ui-metric,
+.cellular-ui .cellular-ui-card {
+	min-width: 0;
+	padding: var(--cell-padding);
+	border: 1px solid var(--cell-border);
+	border-radius: var(--cell-radius);
+	background: var(--cell-surface);
+	overflow-wrap: anywhere;
+}
+
+.cellular-ui .cellular-ui-card {
+	margin-block-end: var(--cell-gap);
+}
+
+.cellular-ui .cellular-ui-card > h3 {
+	margin: 0 0 .65rem;
+	font-size: 1.08rem;
+	line-height: 1.4;
+}
+
+.cellular-ui .cellular-ui-card > .cellular-ui-muted {
+	margin: 0 0 .7rem;
+}
+
+.cellular-ui .cellular-ui-card-body {
+	min-width: 0;
+}
+
+.cellular-ui .cellular-ui-metric {
+	display: flex;
+	flex-direction: column;
+	gap: .38rem;
+}
+
+.cellular-ui .cellular-ui-metric:not([data-tone="neutral"]) {
+	border-inline-start: .2rem solid var(--cell-tone);
+}
+
+.cellular-ui .cellular-ui-metric strong {
+	font-size: 1.3rem;
+	line-height: 1.26;
+}
+
+.cellular-ui .cellular-ui-badge {
+	display: inline-block;
+	max-inline-size: 100%;
+	padding: .15rem .55rem;
+	border: 1px solid var(--cell-tone);
+	border-radius: 1rem;
+	background-color: var(--cell-surface-alt);
+	background-color: color-mix(in srgb, var(--cell-tone) 12%, var(--cell-surface));
+	color: var(--cell-text);
+	font-size: .84rem;
+	font-weight: 600;
+	line-height: 1.35;
+	overflow-wrap: anywhere;
+}
+
+.cellular-ui .cellular-ui-freshness {
+	display: inline-flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: .3rem .6rem;
+}
+
+.cellular-ui :is(input:not([type="checkbox"]), select, textarea, button) {
+	max-inline-size: 100%;
+}
+
+.cellular-ui .cellular-ui-field:not([hidden]) {
+	display: grid;
+	grid-template-columns: minmax(8rem, 13rem) minmax(0, 22rem);
+	gap: .35rem 1rem;
+	align-items: center;
+	min-block-size: 2.75rem;
+	margin: 0;
+	padding-block: .35rem;
+}
+
+.cellular-ui .cellular-ui-field > :is(input:not([type="checkbox"]), select, textarea) {
+	box-sizing: border-box;
+	inline-size: 100%;
+	min-inline-size: 0;
+}
+
+.cellular-ui .cellular-ui-field-toggle > input {
+	justify-self: start;
+	margin: 0;
+}
+
+.cellular-ui button.btn {
+	min-block-size: 2.25rem;
+	height: auto;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
+@media (max-width: 600px) {
+	.cellular-ui .cellular-ui-field:not([hidden]) { grid-template-columns: minmax(0, 1fr); }
+	.cellular-ui .cellular-ui-field-toggle:not([hidden]) { grid-template-columns: minmax(0, 1fr) auto; }
+	.cellular-ui button.btn { min-block-size: 2.75rem; }
+}
+
+@media (max-width: 480px) {
+	.cellular-ui .cellular-ui-grid {
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.75rem), 1fr));
+	}
+
+	.cellular-ui .cellular-ui-metric,
+	.cellular-ui .cellular-ui-card {
+		padding: min(var(--cell-padding), .8rem);
+	}
+}

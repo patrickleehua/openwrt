@@ -1,0 +1,9 @@
+{
+  "c8-cellular": {
+    "description": "C8 蜂窝管理",
+    "read": {"ubus":{"c8.cellular":["adapterSettings","platformInfo","ttlStatus","status","liveSignal","linkCounters","dashboardSystem","settings","extrasStatus","diagnostics","scanStatus","nat6Status","redialStatus","radioReadback","optStatus","optInsights","placementStatus"],"file":["read"]},
+             "file":{"/var/run/c8-cellular/opt-live":["read"]}},
+    "write": {"ubus":{"c8.cellular":["modemIdentity","setModemField","saveAdapter","setTtl","saveTrafficPolicy","editTrafficUsage","saveTrafficPlan","saveFailover","saveNotifications","testNotifications","forwardSettings","queueForwardTest","clearForwardLog","atQuery","save","saveProfile","saveExtras","pin","redial","power","radio","resetRadio","setCellPersistence","cells","cellLock","smsArchives","smsList","smsClearLocal","smsSend","smsDelete","smsDeleteBatch","setNat6","saveOptimizer","saveWifi","optCommand","optModels","optTestModel","placement"]}}
+  },
+  "c8-terminal": {"description":"C8 管理员系统终端","read":{"uci":["ttyd"]},"write":{"ubus":{"c8term":["token"]}}}
+}

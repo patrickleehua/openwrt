@@ -1,0 +1,13 @@
+config settings 'main'
+	option slot 'external'
+	option internal_count '0'
+	option auto_switch '0'
+	option quota_mib '0'
+	option cycle_day '1'
+
+config profile 'external'
+	option pdp 'ipv4v6'
+config profile 'internal1'
+	option pdp 'ipv4v6'
+config profile 'internal2'
+	option pdp 'ipv4v6'

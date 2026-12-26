@@ -1,3 +1,14 @@
+# NRadio C8-660 · OpenWrt 25.12.7
+
+[下载大分区固件](https://github.com/patrickleehua/openwrt/releases/tag/c8-660-v25.12.7) · [核对分区与升级步骤](contrib/c8-660/README.md#先核对布局) · [编译指南](contrib/c8-660/README.md#从源码构建)
+
+基于官方 v25.12.7，保留 C8 蜂窝管理、优网、Aurora、OpenClash 和 R36 内存优化。公开版不含 NetGuard、代理核心或订阅。此项目为社区定制版。
+
+> [!WARNING]
+> 本次镜像只适用于板名 `nradio,c8-660`、UBI 长度 **497549312 字节** 的大分区设备。请勿刷入 64 MiB UBI 机型。请勿从原厂系统直接刷入。升级后原有的防泄漏插件不会随固件安装。
+
+---
+
 ![OpenWrt logo](include/logo.png)
 
 OpenWrt Project is a Linux operating system targeting embedded devices. Instead

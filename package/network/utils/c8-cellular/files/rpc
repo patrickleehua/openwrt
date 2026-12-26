@@ -1,0 +1,55 @@
+#!/bin/sh
+case "$1" in
+list)
+	cat <<'JSON'
+{
+  "status": {}, "liveSignal": {}, "linkCounters": {}, "dashboardSystem": {}, "modemIdentity": {}, "setModemField": {"field":"","previous":"","value":""}, "settings": {}, "extrasStatus": {}, "diagnostics": {},
+  "adapterSettings": {}, "saveAdapter": {"at_port":"","refresh_seconds":0}, "platformInfo": {}, "ttlStatus": {}, "setTtl": {"enabled":false,"ttl":0,"hop_limit":0},
+  "saveFailover": {"failover":false,"probe":""}, "saveNotifications": {"notify_enabled":false,"webhook":"","clear_webhook":false,"notify_network":false,"notify_quota":false,"forward":{}}, "testNotifications": {}, "forwardSettings": {}, "queueForwardTest": {}, "clearForwardLog": {},
+  "saveTrafficPolicy":{"mode":"","warn":0,"daily_cut":false,"cycle_cut":false}, "editTrafficUsage":{"operation":"","bytes":"","cycle":"","mode":""},
+  "saveTrafficPlan": {"name":"","daily_quota_mib":0,"quota_mib":0,"cycle_day":0}, "atQuery": {"command":"","confirmed":false}, "nat6Status": {}, "setNat6": {"enabled":false},
+  "save": {"slot":"","apn":"","pdp":"","internal_count":0,"auto_switch":false,"quota_mib":0,"cycle_day":0},
+  "saveProfile": {"slot":"","apn":"","pdp":"","auth":"","username":"","password":""},
+  "pin": {"pin":""}, "redial": {}, "redialStatus": {}, "power": {"enabled":false},
+  "radioReadback": {}, "resetRadio": {}, "setCellPersistence": {"enabled":false}, "radio": {"mode":"","roam":"","lte":"","nr":"","nsa":""},
+  "cellLock": {"technology":"","pci":0,"channel":0,"scs":0,"band":0},
+  "cells": {"scan":false}, "scanStatus": {},
+  "saveExtras": {"failover":false,"probe":"","notify_enabled":false,"webhook":"","clear_webhook":false,"notify_network":false,"notify_quota":false},
+  "smsDeleteBatch": {"items":[]}, "smsList": {}, "smsArchives": {"mailbox":""}, "smsClearLocal": {"mailbox":""}, "smsSend": {"number":"","message":"","request_id":""}, "smsDelete": {"index":0,"token":""},
+  "optStatus": {}, "optInsights": {}, "saveWifi": {"enabled":false,"allow_dfs":false}, "optCommand": {"command":"","country":""}, "placementStatus": {}, "placement": {"action":"","label":"","turns":0,"headings":[]},
+  "saveOptimizer": {"mode":"","decision_minutes":0,"min_dwell_minutes":0,"gain_percent":0,"quiet_hours":"","speedtest_url":"","speedtest_daily_mb":0,"cloud_enabled":false,"cloud_mode":"","cloud_url":"","cloud_token":"","clear_cloud_token":false,"provider_protocol":"","provider_base_url":"","provider_model":"","provider_api_key":"","clear_provider_api_key":false,"provider_json_mode":"","provider_effort":""},
+  "optModels": {"protocol":"","base_url":"","api_key":""}, "optTestModel": {"protocol":"","base_url":"","model":"","api_key":"","json_mode":"","effort":""}
+}
+JSON
+	;;
+call)
+	case "$2" in
+	ttlStatus|setTtl)
+		exec /usr/bin/python3 /usr/lib/c8/ttl.py "$2"
+		;;
+	nat6Status|setNat6)
+		exec /usr/bin/python3 /usr/lib/c8/nat6.py "$2"
+		;;
+	optStatus|optInsights|saveWifi|saveOptimizer|optCommand|optModels|optTestModel|placementStatus|placement)
+		# Even an interpreter or import failure must answer with JSON, otherwise LuCI only sees "ubus code 5".
+		err=$(mktemp)
+		out=$(/usr/bin/python3 /usr/lib/c8/optimizer.py "$2" 2>"$err")
+		if [ -n "$out" ]; then
+			printf '%s\n' "$out"
+		else
+			logger -t c8-optimizer < "$err"
+			. /usr/share/libubox/jshn.sh
+			json_init
+			json_add_string error "优化服务没有返回结果：$(tail -n 1 "$err")"
+			json_dump
+		fi
+		rm -f "$err"
+		;;
+	saveTrafficPolicy|editTrafficUsage|saveTrafficPlan|saveFailover|saveNotifications|testNotifications|forwardSettings|queueForwardTest|clearForwardLog|extrasStatus|diagnostics|saveExtras|smsArchives|smsList|smsClearLocal|smsDelete|smsDeleteBatch|smsSend)
+		exec /usr/bin/python3 /usr/lib/c8/extras.py "$2"
+		;;
+	*) exec /usr/bin/python3 /usr/lib/c8/cellular.py "$2";;
+	esac
+	;;
+*) exit 1;;
+esac

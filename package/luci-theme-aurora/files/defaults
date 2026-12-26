@@ -1,0 +1,9 @@
+#!/bin/sh
+# Switch an existing Bootstrap installation once. Keep subsequent theme choices.
+[ "$(uci -q get luci.themes.Aurora)" = /luci-static/aurora ] && exit 0
+theme="$(uci -q get luci.main.mediaurlbase)"
+uci set luci.themes.Aurora=/luci-static/aurora
+case "$theme" in
+	''|/luci-static/bootstrap) uci set luci.main.mediaurlbase=/luci-static/aurora ;;
+esac
+uci commit luci

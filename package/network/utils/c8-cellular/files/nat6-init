@@ -1,0 +1,15 @@
+#!/bin/sh /etc/rc.common
+START=99
+start() {
+	case "$(cat /tmp/sysinfo/board_name)" in
+		nradio,c8-660|nradio,c8-660-64m) ;;
+		*) return 0 ;;
+	esac
+	mkdir -p /var/run/c8-cellular
+	touch /var/run/c8-cellular/nat6.on
+	/usr/bin/python3 /usr/lib/c8/nat6.py refresh </dev/null >/dev/null
+}
+stop() {
+	rm -f /var/run/c8-cellular/nat6.on
+	/usr/bin/python3 /usr/lib/c8/nat6.py stop </dev/null >/dev/null
+}

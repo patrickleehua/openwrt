@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+
+#include "mt7981b-nradio-c8-660.dts"
+
+/ {
+	model = "NRadio C8-660 (64 MiB UBI)";
+	compatible = "nradio,c8-660-64m", "mediatek,mt7981";
+};
+
+&spi_nand {
+	/* Stock NMBM tables start at block 3840 on the 4096-block NAND. */
+	mediatek,bmt-max-reserved-blocks = <256>;
+};
+
+&c8_ubi {
+	reg = <0x0580000 0x04000000>;
+};

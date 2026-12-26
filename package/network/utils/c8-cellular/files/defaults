@@ -1,0 +1,58 @@
+#!/bin/sh
+. /lib/functions.sh
+case "$(board_name)" in
+	nradio,c8-660|nradio,c8-660-64m) ;;
+	*) exit 0 ;;
+esac
+if [ "$(uci -q get network.wan.proto)" = dhcp ] &&
+   [ "$(uci -q get network.wan.device)" = eth1 ]; then
+	# eth1 may offer a DHCP lease even when its gateway has no Internet access.
+	for option in metric dns_metric; do
+		uci -q get "network.wan.$option" >/dev/null || uci set "network.wan.$option=60"
+	done
+	# The RM520N management gateway advertises DNS but answers REFUSED.
+	# Keep a usable resolver when this secondary uplink is the only one up.
+	if [ "$(uci -q get network.wan.metric)" = 60 ] &&
+	   [ "$(uci -q get network.wan.dns_metric)" = 60 ] &&
+	   ! uci -q get network.wan.peerdns >/dev/null &&
+	   ! uci -q get network.wan.dns >/dev/null; then
+		uci set network.wan.peerdns=0
+		uci add_list network.wan.dns=223.5.5.5
+		uci add_list network.wan.dns=119.29.29.29
+	fi
+	uci commit network
+fi
+if uci -q get 'dhcp.@dnsmasq[0]' >/dev/null &&
+   ! uci -q get 'dhcp.@dnsmasq[0].dnsforwardmax' >/dev/null; then
+	uci set 'dhcp.@dnsmasq[0].dnsforwardmax=512'
+	uci commit dhcp
+fi
+if ! uci -q get network.cellular >/dev/null; then
+	uci -q batch <<'EOF'
+set network.cellular=interface
+set network.cellular.proto='qmi'
+set network.cellular.device='/dev/cdc-wdm0'
+set network.cellular.pdptype='ipv4v6'
+set network.cellular.metric='30'
+set network.cellular.auto='0'
+commit network
+EOF
+fi
+add_cellular() {
+	local name found target
+	config_get name "$1" name
+	[ "$name" = wan ] || return 0
+	for target in cellular cellular6; do
+		found=0
+		config_list_foreach "$1" network already_added
+		[ "$found" = 1 ] || uci add_list "firewall.$1.network=$target"
+	done
+}
+already_added() { [ "$1" != "$target" ] || found=1; }
+config_load firewall
+config_foreach add_cellular zone
+uci commit firewall
+if [ "$(uci -q get luci.main.lang)" = auto ]; then
+	uci set luci.main.lang=zh_cn
+	uci commit luci
+fi
