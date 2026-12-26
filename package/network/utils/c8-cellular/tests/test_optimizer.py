@@ -220,6 +220,12 @@ class ProviderTests(unittest.TestCase):
         self.assertNotIn("provider_api_key", shown)
         self.assertTrue(shown["provider_api_key_configured"])
         self.assertEqual(o.validate(dict(direct, provider_api_key=""), saved)["provider_api_key"], "sk-live")
+        moved = o.validate(dict(direct, provider_base_url="https://api.moonshot.cn/v1", provider_api_key=""), saved)
+        self.assertEqual(moved["provider_api_key"], "", "a saved key never follows the address to another service")
+        relay = dict(SETTINGS, cloud_enabled=True, cloud_mode="relay", cloud_url="https://relay.example/a", cloud_token="t0ken")
+        kept = o.validate(relay, dict(o.DEFAULTS))
+        self.assertEqual(o.validate(dict(relay, cloud_url="https://relay.example/b", cloud_token=""), kept)["cloud_token"], "t0ken")
+        self.assertEqual(o.validate(dict(relay, cloud_url="https://other.example/a", cloud_token=""), kept)["cloud_token"], "")
         cleared = o.validate(dict(direct, provider_api_key="", clear_provider_api_key=True), saved)
         self.assertEqual(cleared["provider_api_key"], "")
         local = o.validate(dict(direct, provider_base_url="http://192.168.1.50:11434/v1", provider_api_key=""),
@@ -243,6 +249,9 @@ class ProviderTests(unittest.TestCase):
             self.assertEqual(o.main("optModels", args),
                              {"models": [{"id": "deepseek-chat", "name": "deepseek-chat"}], "truncated": False})
         self.assertEqual(listing.call_args[0][0]["api_key"], "sk-saved")
+        with patch.object(o.llm, "list_models", return_value=([], False)) as listing:
+            o.main("optModels", dict(args, base_url="https://api.moonshot.cn/v1"))
+        self.assertEqual(listing.call_args[0][0]["api_key"], "", "the saved key stays with the service it belongs to")
         policy = dict(ttl_min=60, slots=[dict(hours="00-24", prefer=["unlock"])], explore=dict(allowed=False), explain="x")
         test = dict(args, model="deepseek-chat", api_key="sk-new", json_mode="object", effort="")
         with patch.object(o.llm, "decide_full", return_value=(policy, {"input": 1}, 640, "{}")) as decide:
@@ -682,6 +691,54 @@ class EngineTests(unittest.TestCase):
             self.engine.settings["mode"] = "suggest"
             self.engine.explored = None
             self.assertIsNone(self.engine.choose(*self.now(), 30.0), "suggest mode never explores")
+
+    def test_a_finished_trial_retires_the_analysis_that_asked_for_it(self):
+        wall, mono = self.now()
+        for end in (lambda: self.engine.finish(wall, 80.0, "质量 60→80 分"), lambda: self.engine.rollback("断网", wall, mono)):
+            self.engine.analysis = dict(t=int(wall), q_now=60.0, candidates=[dict(label="LTE 1850/36", p_better=.9)],
+                                        choice=dict(action="switch", target_label="LTE 1850/36", confirmations="3/3"))
+            self.engine.trial = dict(target="LTE:1850:36", previous="unlock", explore=False, baseline=60.0)
+            end()
+            self.assertEqual((self.engine.analysis["choice"]["action"], self.engine.analysis["candidates"]), ("keep", []))
+            self.assertNotIn("等待", self.engine.decision["text"])
+        self.engine.analysis["choice"] = dict(action="switch", target_label="LTE 1850/36", confirmations="3/3")
+        o.write_file(o.ram("opt-command"), {"command": "release", "t": int(wall)})
+        self.engine.read_commands(wall, mono)
+        self.assertEqual(self.engine.analysis["choice"]["action"], "keep")
+
+    def test_lanes_show_hourly_history_and_todays_route(self):
+        wall, mono = self.now()
+        self.assertEqual(self.engine.path, [])
+        self.engine.track(wall)
+        self.assertEqual(self.engine.path, [], "nothing is recorded before the modem lock was read")
+        self.engine.lock_checked = True
+        self.engine.track(wall - 86400)                       # in force since yesterday
+        self.engine.stats.add("LTE:1850:36", "wd18", wall, 2.0, 81.4, 0.9)
+        self.engine.stats.add("LTE:1850:36", "we09", wall, 1.0, 40.0, 0.4)
+        self.engine.stats.add("NR:627264:529", "wd18", wall, 0.01, 90.0, 0.9)
+        self.engine.expected = "LTE:1850:36"
+        self.engine.track(wall)
+        self.engine.track(wall + 5)
+        lanes = self.engine.lanes(wall + 5400, mono)
+        self.assertEqual((lanes["day"], lanes["now"]), ("wd", 11.5))
+        self.assertEqual(lanes["route"], [[0.0, "自动选网"], [10.0, "LTE 1850/36"]])
+        rows = {row["label"]: row for row in lanes["cells"]}
+        self.assertEqual(list(rows), ["自动选网", "LTE 1850/36"], "a cell with almost no samples is left out")
+        self.assertTrue(rows["LTE 1850/36"]["current"])
+        self.assertEqual(rows["LTE 1850/36"]["wd"][18], [81, 2.0])
+        self.assertEqual(rows["LTE 1850/36"]["we"][9], [40, 1.0])
+        self.assertIsNone(rows["LTE 1850/36"]["wd"][9])
+        self.engine.settings["mode"] = "off"
+        self.engine.track(wall + 7200)
+        self.assertEqual(self.engine.lanes(wall + 7200, mono)["route"][-1], [12.0, None])
+        self.assertEqual(o.read_file(o.ram("opt-path"), None), self.engine.path)
+        self.engine.settings["mode"] = "auto"
+        self.engine.track(wall + 86400)
+        self.assertEqual(len(self.engine.path), 2, "changes that ended before midnight are dropped")
+        for i in range(100):
+            self.engine.expected = f"LTE:1850:{i}"
+            self.engine.track(wall + 86400 + i)
+        self.assertLessEqual(len(self.engine.path), 64)
 
     def test_insights_record_analysis_model_and_exchanges(self):
         self.engine.settings.update(cloud_enabled=True, cloud_mode="direct", provider_base_url="https://api.example.com/v1",

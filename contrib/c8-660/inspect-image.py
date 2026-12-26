@@ -68,21 +68,21 @@ def inspect(image, work, profile):
                 ("admin/network/c8cell", "admin/cellular/overview")), "wrong legacy menu alias")
     require(not (root / "www/luci-static/resources/view/status/include/80_c8cell_dashboard.js").exists(),
             "unexpected native status include")
-    for route, title in zip(
-        ("sim", "locks", "sms", "sms-forward", "at", "ttl", "device", "settings", "traffic", "simcard"),
-        ("双 SIM 卡", "网络锁定", "短信", "短信转发", "AT 终端", "TTL", "设备管理", "适配设置", "流量统计", "SIM 卡设置"),
-        strict=True,
-    ):
-        item = menu[f"admin/cellular/{route}"]
-        require(item["title"] == title and item["action"]["type"] == "view", f"wrong menu item {route}")
-        view = item["action"]["path"] + ".js"
-        require((root / "www/luci-static/resources/view" / view).is_file(), f"missing view {view}")
+    titles = {"optimizer":"智能优化", "locks":"网络锁定", "placement":"摆放向导", "sim":"SIM 卡", "sms":"短信", "sms/inbox":"收件箱",
+              "sms/forward":"转发", "traffic":"流量", "traffic/usage":"用量", "traffic/plan":"套餐与限额", "advanced":"高级设置",
+              "advanced/modem":"模组", "advanced/exit":"出口与 TTL", "advanced/at":"AT 终端"}
+    require({key.removeprefix("admin/cellular/"):item["title"] for key, item in menu.items()
+             if key.startswith("admin/cellular/") and "title" in item} == titles, "wrong cellular menu")
+    for key, item in menu.items():
+        action = item["action"]
+        if action["type"] == "view":
+            require((root / "www/luci-static/resources/view" / (action["path"] + ".js")).is_file(), f"missing view of {key}")
+        elif action["type"] == "alias":
+            require("title" not in item and menu[action["path"]]["action"]["type"] == "view", f"wrong alias {key}")
     for name in ["usr/lib/c8/cellular.py", "usr/lib/c8/extras.py", "usr/libexec/rpcd/c8.cellular",
-                 "etc/init.d/c8cell", "etc/uci-defaults/95-c8-cellular", "www/luci-static/resources/view/c8cell_home.js",
-                 "www/luci-static/resources/c8cell/pages.js", "www/luci-static/resources/c8cell/home.css", "www/luci-static/resources/cellular/ui-kit.js",
-                 "www/luci-static/resources/cellular/ui-kit.css", "www/luci-static/resources/view/c8cell_at.js",
-                 "www/luci-static/resources/view/c8cell_ttl.js", "www/luci-static/resources/c8cell/traffic.js",
-                 "www/luci-static/resources/c8cell/adapter.js", "usr/lib/c8/ttl.py", "usr/share/nftables.d/chain-pre/mangle_postrouting/85-c8-cellular-ttl.nft",
+                 "etc/init.d/c8cell", "etc/uci-defaults/95-c8-cellular", "www/luci-static/resources/c8cell/dashboard.js",
+                 "www/luci-static/resources/cellular/ui-kit.js", "www/luci-static/resources/cellular/ui-kit.css",
+                 "usr/lib/c8/ttl.py", "usr/share/nftables.d/chain-pre/mangle_postrouting/85-c8-cellular-ttl.nft",
                  "www/luci-static/aurora/main.css", "usr/share/ucode/luci/template/themes/aurora/header.ut",
                  "usr/bin/sms_tool"]:
         require((root / name).is_file(), f"missing {name}")

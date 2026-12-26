@@ -1,4 +1,0 @@
-'use strict';
-'require c8cell.pages as Pages';
-
-return Pages.page('@route@');

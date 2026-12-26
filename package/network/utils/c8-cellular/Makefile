@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=c8-cellular
-PKG_RELEASE:=36
+PKG_RELEASE:=37
 include $(INCLUDE_DIR)/package.mk
 
 define Package/c8-cellular
@@ -57,23 +57,11 @@ define Package/c8-cellular/install
 	$(INSTALL_DIR) $(1)/usr/share/luci/menu.d $(1)/usr/share/rpcd/acl.d $(1)/www/luci-static/resources/view
 	$(INSTALL_DATA) ./files/menu.json $(1)/usr/share/luci/menu.d/c8-cellular.json
 	$(INSTALL_DATA) ./files/acl.json $(1)/usr/share/rpcd/acl.d/c8-cellular.json
-	$(foreach route,sim locks sms sms-forward device settings traffic simcard,sed 's/@route@/$(route)/g' ./files/page.js.in > $(1)/www/luci-static/resources/view/c8cell_$(subst -,_,$(route)).js && ) true
-	$(INSTALL_DATA) ./files/terminal.js $(1)/www/luci-static/resources/view/c8cell_terminal.js
-	$(INSTALL_DATA) ./files/at.js $(1)/www/luci-static/resources/view/c8cell_at.js
-	$(INSTALL_DATA) ./files/ttl.js $(1)/www/luci-static/resources/view/c8cell_ttl.js
-	$(INSTALL_DATA) ./files/optimizer.js $(1)/www/luci-static/resources/view/c8cell_optimizer.js
-	$(INSTALL_DATA) ./files/placement.js $(1)/www/luci-static/resources/view/c8cell_placement.js
-	$(INSTALL_DIR) $(1)/www/luci-static/resources/c8cell
-	$(INSTALL_DATA) ./files/optimizer.css $(1)/www/luci-static/resources/c8cell/optimizer.css
+	$(foreach view,sim sms forward locks traffic plan modem exit at optimizer placement terminal,\
+		$(INSTALL_DATA) ./files/$(view).js $(1)/www/luci-static/resources/view/c8cell_$(view).js && ) true
+	$(INSTALL_DATA) ./files/overview.js $(1)/www/luci-static/resources/view/c8cell_home.js
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/c8cell
 	$(INSTALL_DATA) ./files/common.js $(1)/www/luci-static/resources/c8cell/dashboard.js
-	$(INSTALL_DATA) ./files/traffic.js $(1)/www/luci-static/resources/c8cell/traffic.js
-	$(INSTALL_DATA) ./files/adapter.js $(1)/www/luci-static/resources/c8cell/adapter.js
-	$(INSTALL_DATA) ./files/at.css $(1)/www/luci-static/resources/c8cell/at.css
-	$(INSTALL_DATA) ./files/c8cell.css $(1)/www/luci-static/resources/c8cell/dashboard.css
-	$(INSTALL_DATA) ./files/overview.js $(1)/www/luci-static/resources/view/c8cell_home.js
-	$(INSTALL_DATA) ./files/home.css $(1)/www/luci-static/resources/c8cell/home.css
-	$(INSTALL_DATA) ./files/view.js $(1)/www/luci-static/resources/c8cell/pages.js
 	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d
 	echo '/etc/c8-cellular/' > $(1)/lib/upgrade/keep.d/c8-cellular
 endef

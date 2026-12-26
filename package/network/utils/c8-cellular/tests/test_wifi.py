@@ -155,7 +155,7 @@ class LoopTests(unittest.TestCase):
         self.run_scan(120)
         self.switch.assert_called_once()
         self.assertEqual(self.switch.call_args[0][1]["channel"], 11)
-        entry = self.engine.insights(self.wall)["wifi"]["radios"][0]
+        entry = self.engine.insights(self.wall, self.mono)["wifi"]["radios"][0]
         self.assertEqual((entry["channel"], entry["clients"], entry["last_change"]["channel"]), (1, 3, 11))
         self.assertTrue(any("终端不断线" in e["msg"] for e in self.engine.log))
         self.run_scan(o.WIFI_SCAN_SECONDS)
@@ -236,14 +236,14 @@ class LoopTests(unittest.TestCase):
             self.run_scan(10)
             self.run_scan(120)
             self.assertIsNotNone(self.engine.wifi_job, "the scan is running in the background")
-            self.assertEqual(self.engine.insights(self.wall)["wifi"]["scanning"], int(self.wall))
+            self.assertEqual(self.engine.insights(self.wall, self.mono)["wifi"]["scanning"], int(self.wall))
             self.run_scan(5)
             self.assertEqual(self.engine.wifi, {}, "the loop goes on while the worker scans")
             gate.set()
             self.engine.wifi_job["thread"].join(5)
             self.run_scan(1)
         self.assertIsNone(self.engine.wifi_job)
-        self.assertIsNone(self.engine.insights(self.wall)["wifi"]["scanning"])
+        self.assertIsNone(self.engine.insights(self.wall, self.mono)["wifi"]["scanning"])
         self.assertEqual(self.engine.wifi["radio0"]["neighbors"], 2)
         self.switch.assert_called_once()
 

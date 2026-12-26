@@ -199,14 +199,22 @@ def provider_config(settings, timeout=45):
                 timeout=timeout, max_tokens=1024, dns=dns, device=device)
 
 
+def same_origin(a, b):
+    """Whether two URLs reach the same service: a stored credential must never travel to another one."""
+    a, b = urllib.parse.urlsplit(a), urllib.parse.urlsplit(b)
+    return (a.scheme, a.netloc.lower()) == (b.scheme, b.netloc.lower())
+
+
 def check_provider(args, current, need_model):
     """Validate protocol / base URL / model / key from an RPC; an empty key reuses the saved one."""
     protocol = args.get("protocol")
     if protocol not in llm.PROTOCOLS:
         raise ValueError("请选择模型协议")
     key = llm.check_key(args.get("api_key", ""))
-    provider = dict(protocol=protocol, base_url=llm.check_base_url(args.get("base_url")),
-                    api_key=key or current["provider_api_key"], timeout=25, max_tokens=1024,
+    base = llm.check_base_url(args.get("base_url"))
+    provider = dict(protocol=protocol, base_url=base,
+                    api_key=key or (current["provider_api_key"] if same_origin(base, current["provider_base_url"]) else ""),
+                    timeout=25, max_tokens=1024,
                     json_mode=args.get("json_mode") or "prompt", effort=args.get("effort") or "")
     if provider["json_mode"] not in llm.JSON_MODES or provider["effort"] not in llm.EFFORTS:
         raise ValueError("JSON 模式或推理强度无效")
@@ -274,6 +282,8 @@ def validate(args, current):
         settings["cloud_token"] = ""
     elif token:
         settings["cloud_token"] = token
+    elif settings["cloud_url"] and not same_origin(settings["cloud_url"], current["cloud_url"]):
+        settings["cloud_token"] = ""
     if args.get("cloud_mode") not in ("direct", "relay"):
         raise ValueError("请选择直连模型或自建中转")
     if args.get("provider_protocol") not in llm.PROTOCOLS:
@@ -293,6 +303,8 @@ def validate(args, current):
         settings["provider_api_key"] = ""
     elif key:
         settings["provider_api_key"] = key
+    elif settings["provider_base_url"] and not same_origin(settings["provider_base_url"], current["provider_base_url"]):
+        settings["provider_api_key"] = ""
     if settings["cloud_enabled"] and settings["cloud_mode"] == "relay" and not settings["cloud_url"]:
         raise ValueError("自建中转模式需要中转地址")
     if settings["cloud_enabled"] and settings["cloud_mode"] == "direct":
@@ -1129,6 +1141,8 @@ class Engine:
         self.saved_at = 0
         self.flash_digest = None
         self.log_dirty = False
+        path = read_file(ram("opt-path"), [])
+        self.path = path if isinstance(path, list) else []   # [wall time, lock key or None while off], one per change
         start = self.mono()
         self.next = dict(status=start, probe=start + 20, extra=start + 5, lock=start + 3,
                          decision=start + 60, report=start + 3600, write=start)
@@ -1288,6 +1302,7 @@ class Engine:
                 self.note("action", "已按要求恢复自动选网，自动优化暂停 24 小时")
             except (BlockingIOError, OSError, ValueError, subprocess.SubprocessError) as exc:
                 self.note("error", f"恢复自动选网失败：{exc}")
+            self.settle("已恢复自动选网", now)
         elif isinstance(command, dict) and command.get("command") == "wifi_scan":
             self.next_wifi = mono
         elif isinstance(command, dict) and command.get("command") == "wifi_reset":
@@ -1565,6 +1580,7 @@ class Engine:
         self.outcomes.append(dict(t=int(now), action="unlock" if t["target"] == "unlock" else "lock",
                                   cell=self.code(t["target"]), result="kept", q_before=t["baseline"], q_after=q_new))
         self.note("action", f"已确认 {cell_label(t['target'])}：{detail}")
+        self.settle(f"已换到 {cell_label(t['target'])}", now)
         self.pending_trigger = "trial_done"
 
     def rollback(self, reason, now, mono):
@@ -1576,7 +1592,16 @@ class Engine:
         self.outcomes.append(dict(t=int(now), action="lock", cell=self.code(t["target"]), result="rolled_back",
                                   q_before=t["baseline"]))
         self.note("rollback", f"已回退到 {cell_label(t['previous'])}：{reason}")
+        self.settle(f"已回退到 {cell_label(t['previous'])}", now)
         self.pending_trigger = "trial_done"
+
+    def settle(self, text, now):
+        """The last analysis argued for the switch that has just ended; it says nothing about what to do next."""
+        self.decision = dict(text=text, t=int(now))
+        if self.analysis:
+            self.analysis = dict(self.analysis, candidates=[],
+                                 choice=dict(action="keep", target_label=cell_label(self.config_key()), reason=text,
+                                             source="local", blocked=None, confirmations=None))
 
     # ---- decisions
     def update_stats(self, now, mono):
@@ -1693,6 +1718,7 @@ class Engine:
                              history_q=round(h["q"], 1) if h else None, history_hours=round(h["w"], 2) if h else None,
                              outages=round(h["out"], 1) if h else None, predicted_q=round(mean_m, 1),
                              predicted_sd=round(math.sqrt(var_m), 1), mean=round(mean, 1), variance=variance,
+                             expected=round(mean, 1), spread=round(math.sqrt(variance + baseline_var), 1),
                              p_better=None if current else round(normal_cdf((mean - target) / math.sqrt(variance + baseline_var)), 3),
                              visible_rsrp=(self.seen.get(key) or (0, None))[1]))
         return rows
@@ -1734,6 +1760,7 @@ class Engine:
         k = self.kpi(mono, 900) or {}
         h = self.history(cfg, bucket_of(now), now)
         self.analysis = dict(t=int(now), q_now=q_now, gain_required_pct=gain,
+                             gate=round(max(q_now * (1 + gain / 100), q_now + 5), 1),
                              kpi={name: k.get(name) for name in ("sig", "rtt50", "rtt95", "loss", "drops", "fault", "dl",
                                                                  "rsrp", "sinr", "n")},
                              current=dict(label=cell_label(cfg), history_q=round(h["q"], 1) if h else None,
@@ -1945,7 +1972,9 @@ class Engine:
         if self.trial:
             t = self.trial
             trial = dict(target=cell_label(t["target"]), previous=cell_label(t["previous"]), phase=t["phase"],
-                         elapsed=int(mono - t["start"]), reason=t["reason"])
+                         elapsed=int(mono - t["start"]), reason=t["reason"], baseline=t["baseline"],
+                         evaluated=int(mono - t["eval_start"]) if t["phase"] == "evaluate" else None,
+                         evaluate_seconds=EVALUATE_SECONDS)
         bucket = bucket_of(now)
         candidates = []
         for other in dict.fromkeys([cfg] + self.candidates(mono)):
@@ -2107,11 +2136,63 @@ class Engine:
                                    "（可能无线配置被重新加载），24 小时内不再尝试该信道")
         entry["last_change"] = last
 
-    def insights(self, now):
+    def track(self, now):
+        """Remember which configuration was in force, so the page can draw today's route."""
+        if self.settings["mode"] != "off" and not self.lock_checked:
+            return
+        key = None if self.settings["mode"] == "off" else self.config_key()
+        if self.path and self.path[-1][1] == key or not self.path and key is None:
+            return
+        midnight = now - self.day_seconds(now)
+        # Keep the entry that was already in force at midnight; drop the ones it replaced.
+        while len(self.path) > 1 and self.path[1][0] <= midnight or len(self.path) >= 64:
+            self.path.pop(0)
+        self.path.append([int(now), key])
+        write_file(ram("opt-path"), self.path)
+
+    @staticmethod
+    def day_seconds(now):
+        tm = localtime(now)
+        return tm.tm_hour * 3600 + tm.tm_min * 60 + tm.tm_sec
+
+    def lanes(self, now, mono):
+        """Hour-by-hour quality of the cells worth comparing, and the configurations used today."""
+        current = self.config_key()
+        midnight = now - self.day_seconds(now)
+        keep = [k for k in (current, self.trial and self.trial["target"], self.trial and self.trial["previous"]) if k]
+        # Whatever was used today needs a row, otherwise the route could not be drawn.
+        keep += [k for i, (t, k) in enumerate(self.path)
+                 if k and (i + 1 == len(self.path) or self.path[i + 1][0] > midnight)][::-1][:4]
+        keep += self.candidates(mono)
+        today = bucket_of(now)[:2]
+        # Weight decays with one factor per entry, so ranking needs the decayed value only for today's buckets.
+        weight = {}
+        for key, buckets in self.stats.data["cells"].items():
+            weight[key] = sum(e["w"] * 0.5 ** (max(0.0, now - e["t"]) / HALF_LIFE)
+                              for b, e in buckets.items() if b[:2] == today)
+        ranked = sorted(weight, key=lambda k: -weight[k])
+        keys = list(dict.fromkeys(["unlock"] + keep + [k for k in ranked if weight[k] > 0.05]))[:6]
+        rows = []
+        for key in keys:
+            seen = self.seen.get(key)
+            row = dict(label=cell_label(key), current=key == current,
+                       rsrp=seen[1] if seen and mono - seen[0] <= VISIBLE_SECONDS else None)
+            for day in ("wd", "we"):
+                hours = [self.stats.get(key, f"{day}{h:02d}", now) for h in range(24)]
+                row[day] = [None if not e or e["w"] <= 0.05 else [round(e["q"]), round(e["w"], 1)] for e in hours]
+            rows.append(row)
+        elapsed = now - midnight
+        route = [[round(max(0, t - midnight) / 3600, 3), None if key is None else cell_label(key)]
+                 for i, (t, key) in enumerate(self.path)
+                 if t >= midnight or i + 1 == len(self.path) or self.path[i + 1][0] > midnight]
+        return dict(day=today, now=round(elapsed / 3600, 3), cells=rows, route=route)
+
+    def insights(self, now, mono):
         model = self.model.summary()
         today = time.strftime("%Y-%m-%d", localtime(now))
         model["explore"] = dict(today=1 if self.explored == today else 0, budget=EXPLORE_BUDGET)
         return dict(analysis=self.analysis, model=model, exchanges=list(reversed(self.exchanges)),
+                    lanes=self.lanes(now, mono),
                     wifi=dict(enabled=self.settings["wifi_enabled"], allow_dfs=self.settings["wifi_allow_dfs"],
                               scanning=self.wifi_job["started"] if self.wifi_job else None,
                               radios=[self.wifi[k] for k in sorted(self.wifi)]))
@@ -2133,7 +2214,7 @@ class Engine:
             return
         self.next["write"] = mono + 5
         write_file(ram("opt-status"), self.describe(now, mono))
-        write_file(ram("opt-insights"), self.insights(now))
+        write_file(ram("opt-insights"), self.insights(now, mono))
         if self.log_dirty:
             write_file(ram("opt-log"), list(self.log))
             self.log_dirty = False
@@ -2161,6 +2242,7 @@ class Engine:
             self.phase(self.cloud_step, now, mono)
         # Wi-Fi has its own switch; it does not depend on the cellular mode.
         self.phase(self.wifi_step, now, mono)
+        self.track(now)
         self.persist(now, mono)
         self.publish(now, mono, placing)
         return placing
@@ -2304,7 +2386,7 @@ def main(method, args):
             model = JudgeModel(stats.get("model")).summary()
             model["explore"] = dict(today=None, budget=EXPLORE_BUDGET)
             settings = load_settings()
-            data = dict(analysis=None, model=model, exchanges=[],
+            data = dict(analysis=None, model=model, exchanges=[], lanes=None,
                         wifi=dict(enabled=settings["wifi_enabled"], allow_dfs=settings["wifi_allow_dfs"], radios=[]))
         test = read_file(ram("opt-test-exchange"), None)
         if isinstance(test, dict):

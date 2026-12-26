@@ -1,349 +1,174 @@
 'use strict';
 'require view';
-'require rpc';
-'require poll';
 'require c8cell.dashboard as C';
 'require cellular.ui-kit as Kit';
 
-const extras = rpc.declare({object:'c8.cellular', method:'extrasStatus', reject:true, nobatch:true});
-const counters = rpc.declare({object:'c8.cellular', method:'linkCounters', reject:true, nobatch:true});
-const liveSignal = rpc.declare({object:'c8.cellular', method:'liveSignal', reject:true, nobatch:true});
-const systemStatus = rpc.declare({object:'c8.cellular', method:'dashboardSystem', reject:true, nobatch:true});
-const identityStatus = rpc.declare({object:'c8.cellular', method:'modemIdentity', reject:true, nobatch:true});
-
-function refreshInterval() {
-	return typeof C.pollInterval === 'function' ? L.resolveDefault(C.pollInterval(),10) : Promise.resolve(10);
-}
-
-function total(pair) {
-	return Number.isFinite(pair?.rx) && Number.isFinite(pair?.tx) ? pair.rx + pair.tx : null;
-}
+const html = Kit.html, $ = Kit.$;
+const POINTS = 61;
+// Strength alone would call a strong but noisy signal excellent, so SINR has its say.
+const word = ({rsrp, sinr}) => {
+	const strong = rsrp >= -90 ? 3 : rsrp >= -100 ? 2 : rsrp >= -110 ? 1 : 0, clean = sinr == null ? strong : sinr >= 13 ? 3 : sinr >= 5 ? 2 : sinr >= 0 ? 1 : 0;
+	return strong >= 2 && clean < 2 ? '信号强，但干扰大' : ['信号较弱','信号一般','信号良好','信号优秀'][Math.min(strong, clean)];
+};
+const states = {waiting:'正在读取信号', off:'模组已关闭', dialing:'正在拨号', searching:'正在搜网', unregistered:'还没有注册上网络', limited:'只有受限服务，可能欠费', denied:'网络拒绝了注册', stale:'等待信号更新'};
+const speed = bytes => {
+	const bits = bytes * 8;
+	return bits >= 1e6 ? [(bits / 1e6).toFixed(bits >= 1e8 ? 0 : 1), 'Mbps'] : [(bits / 1e3).toFixed(bits >= 1e5 || !bits ? 0 : 1), 'kbps'];
+};
+const kbps = value => value == null ? '—' : String(+(value / 1000).toFixed(1));
+const percent = (used, whole) => Number.isFinite(used) && whole > 0 ? Math.round(100 * used / whole) + '%' : null;
+const registered = line => {
+	const match = /^(NR|LTE)\s+\d+,(\d+)/.exec(line), text = ['未注册','已注册','正在搜索','被拒绝','未知','漫游中'];
+	return match && text[match[2]] ? (match[1] === 'NR' ? '5G ' : '4G ') + text[match[2]] : line;
+};
 
 function rates(previous, current) {
-	if (!previous || current.ifindex !== previous.ifindex || current.active !== previous.active ||
-	    current.uptime < previous.uptime || current.rx < previous.rx || current.tx < previous.tx) return null;
+	if (!previous || current.ifindex !== previous.ifindex || current.uptime < previous.uptime || current.rx < previous.rx || current.tx < previous.tx) return null;
 	const elapsed = current.sampled - previous.sampled;
-	if (!(elapsed > 0 && elapsed <= 5)) return null;
-	return {rx:(current.rx - previous.rx) / elapsed, tx:(current.tx - previous.tx) / elapsed};
+	return elapsed > 0 && elapsed <= 5 ? {rx:(current.rx - previous.rx) / elapsed, tx:(current.tx - previous.tx) / elapsed} : null;
 }
 
-function rateView() {
-	const directions = {rx:'下行速率',tx:'上行速率'};
-	const nodes = {}, history = {rx:[],tx:[]};
-	const element = E('div',{class:'c8-home-rates'},Object.entries(directions).map(([key,label]) => {
-		const value = E('strong',{},'—');
-		const chart = E('canvas',{'aria-hidden':'true',width:400,height:48});
-		nodes[key] = {value,chart};
-		return E('div',{class:'c8-home-rate c8-home-rate-'+key},[value,E('span',{},label),chart]);
-	}));
-	function update(next) {
-		for (const key of Object.keys(nodes)) {
-			const points = history[key];
-			if (next) points.push(next[key]); else points.length = 0;
-			if (points.length > 40) points.shift();
-		}
-		const peak = Math.max(1,...history.rx,...history.tx);
-		for (const [key,{value,chart}] of Object.entries(nodes)) {
-			value.textContent = next ? C.bytes(next[key])+'/s' : '—';
-			const ctx = chart.getContext('2d');
-			ctx.clearRect(0,0,400,48);
-			if (history[key].length < 2) continue;
-			const color = getComputedStyle(value).color;
-			ctx.beginPath();
-			const points = history[key].map((point,i) => [i*400/39,46-point/peak*43]);
-			ctx.moveTo(...points[0]);
-			for (let i = 1; i < points.length; i++) {
-				const [x0,y0] = points[i-1], [x1,y1] = points[i], middle = (x0+x1)/2;
-				ctx.bezierCurveTo(middle,y0,middle,y1,x1,y1);
-			}
-			ctx.strokeStyle = color;
-			ctx.lineWidth = 2;
-			ctx.stroke();
-			ctx.lineTo((history[key].length-1)*400/39,48);
-			ctx.lineTo(0,48);
-			const fill = ctx.createLinearGradient(0,0,0,48);
-			fill.addColorStop(0,color);
-			fill.addColorStop(1,'transparent');
-			ctx.fillStyle = fill;
-			ctx.globalAlpha = .25;
-			ctx.fill();
-			ctx.globalAlpha = 1;
-		}
-	}
-	return {element,update};
-}
-
-// Bearer AMBR arrives in kbit/s from AT+CGEQOSRDP / AT+C5GQOSRDP.
-function rate(kbps) {
-	if (kbps == null) return null;
-	return (kbps / 1000).toLocaleString(undefined,{maximumFractionDigits:1, useGrouping:false})+' Mbps';
-}
-function ambr(qos) {
-	if (!qos || (qos.dl_ambr_kbps == null && qos.ul_ambr_kbps == null)) return null;
-	return (rate(qos.dl_ambr_kbps) || '—')+' / '+(rate(qos.ul_ambr_kbps) || '—');
-}
-function definitions(pairs) {
-	return E('dl',{class:'c8-home-facts'},pairs.map(([label,value]) =>
-		E('div',{},[E('dt',{},C.text(label)),E('dd',{},C.text(value))])));
-}
-
-function duration(seconds) {
-	const minutes = Math.floor(seconds / 60);
-	if (!minutes) return Math.floor(seconds)+' 秒';
-	const hours = Math.floor(minutes / 60);
-	return (hours ? hours+' 小时 ' : '')+(minutes % 60)+' 分';
-}
-
-function signalHero(sample, system) {
-	const signal = sample.state === 'registered' && !sample.error ? sample.signal || {} : {};
-	const states = {waiting:'正在采集',off:'模组已关闭',dialing:'正在拨号',searching:'正在搜网',
-		unregistered:'尚未注册',limited:'受限服务',denied:'注册被拒绝',busy:'模组正忙',
-		sim:C.simStates[sample.sim] || 'SIM 未就绪',stale:'等待信号更新'};
-	const rat = {'NR5G-SA':'5G SA','NR5G-NSA':'5G NSA','LTE':'4G LTE'}[signal.technology];
-	const band = signal.band ? (signal.technology?.includes('NR') ? 'n' : 'B')+signal.band : null;
-	const quality = !Number.isFinite(signal.rsrp) ? null : signal.rsrp >= -90 ? ['优秀',4] :
-		signal.rsrp >= -100 ? ['良好',3] : signal.rsrp >= -110 ? ['一般',2] : ['较弱',1];
-	const sampled = sample.observed ? new Date(sample.observed*1000).toLocaleTimeString('zh-CN',{hour12:false}) : '';
-	const details = [band,
-		signal.pci != null ? 'PCI '+signal.pci : '', signal.channel != null ? 'ARFCN '+signal.channel : ''].filter(Boolean);
-	return E('section',{class:'c8-home-hero'},[
-		E('div',{},[
-			E('div',{class:'c8-home-identity'},[E('i',{class:rat ? 'online' : ''}),E('strong',{},'C8-660'),
-				system.uptime == null ? '' : C.text('已运行 '+duration(system.uptime))]),
-			E('h2',{},[C.text(rat || states[sample.state] || '暂未读到信号'),quality ? E('span',{class:'c8-signal-bars','aria-label':'RSRP '+quality[0]},
-				[1,2,3,4].map(level => E('i',{class:level <= quality[1] ? 'on' : ''}))) : '']),
-			signal.operator ? E('p',{},C.text(C.operators?.[signal.operator] || signal.operator)) : '',
-			details.length ? E('p',{},C.text(details.join(' · '))) : '',
-			signal.tac || signal.cell_id ? E('small',{},C.text([signal.tac && 'TAC '+signal.tac,signal.cell_id && 'Cell ID '+signal.cell_id].filter(Boolean))) : ''
-		]),
-		E('div',{class:'c8-home-signal'},[
-			E('strong',{},C.text(signal.rsrp)),E('span',{},' RSRP (dBm)'),
-			E('div',{},[
-				quality ? Kit.badge('强度'+quality[0],quality[1] >= 3 ? 'success' : 'warning') : '',
-				signal.rsrq != null ? Kit.badge('RSRQ '+signal.rsrq+' dB','neutral') : '',
-				signal.sinr != null ? Kit.badge('SINR '+signal.sinr+' dB','neutral') : ''
-			]),
-			sampled ? E('small',{},(sample.delayed ? '上次采样 ' : '采样 ')+sampled+(sample.delayed ? ' · 更新中' : '')) : ''
-		])
-	]);
-}
-
-function registration(lines) {
-	const labels = ['未注册','已注册','正在搜索','注册被拒绝','未知','漫游已注册'];
-	return (lines || []).map(line => {
-		const match = /^(NR|LTE)\s+\d+,(\d+)/.exec(line);
-		return match && labels[match[2]] ? match[1]+' '+labels[match[2]] : line;
-	});
-}
-
-function systemView(system, cpu) {
-	const memory = system.memory || {}, storage = system.storage || {};
-	const percent = (used,capacity) => Number.isFinite(used) && capacity > 0 ? Math.round(100*used/capacity) : null;
-	return [
-		E('div',{class:'c8-home-sensors'},(system.sensors || []).filter(row => Number.isFinite(row.value)).map(row =>
-			Kit.badge(row.name+' '+row.value+' °C','neutral'))),
-		E('div',{class:'c8-home-system'},[
-			['CPU 占用',cpu],['内存',percent(memory.MemTotal-memory.MemAvailable,memory.MemTotal)],
-			['存储',percent(storage.used,storage.total)]
-		].map(([label,value]) => E('div',{},[E('strong',{},C.text(value == null ? null : value+'%')),E('span',{},label),
-			value == null ? '' : E('progress',{value,max:100,'aria-label':label})]))),
-		definitions([['LAN 地址',system.lan],['无线 AP',(system.access_points || []).map(ap =>
-			(ap.ssid || '无线网络')+' · '+(ap.up ? '运行中' : '未运行')+(ap.hidden ? ' · 隐藏 SSID' : ''))]]),
-		E('h4',{},'DHCP 租约'),
-		system.leases?.length ? E('div',{class:'c8-home-leases'},system.leases.map(row => E('div',{},[
-			E('strong',{},C.text(row.host || row.address)),E('small',{},C.text([row.address,row.mac])),
-			E('small',{},C.text(row.expires ? C.time(row.expires) : '永久租约'))
-		]))) : E('p',{},'当前没有可显示的 DHCP 租约')
-	];
-}
-
-function neighboursView(s) {
-	const rows = s.neighbours || [];
-	const fields = ['technology','pci','channel','rsrp','rsrq'];
-	const canStage = L.hasViewPermission();
-	return Kit.card('邻区',[
-		s.stale ? E('p',{},'显示上次可用的邻区数据') : '',
-		rows.length ? E('div',{class:'c8-home-table'},[E('table',{class:'table'},[
-			E('thead',{},[E('tr',{},['制式','PCI','信道','RSRP (dBm)','RSRQ (dB)',...(canStage ? ['操作'] : [])].map(name => E('th',{scope:'col'},name)))]),
-			E('tbody',{},rows.map(row => E('tr',{},[...fields.map(key => E('td',{},C.text(row[key]))),
-				...(canStage ? [E('td',{},E('a',{href:L.url('admin/cellular/locks')+'#cell='+[row.technology === 'LTE' ? 'LTE' : 'NR5G',row.channel,row.pci].join(',')},'选用此小区'))] : [])
-			])))
-		])]) : E('p',{},s.neighbours_available ? '当前没有可解析的邻区' : '暂未读到邻区数据'),
-		s.neighbours_unparsed ? E('p',{},'模组还返回了未识别的邻区格式，可在网络锁定页查看原始数据。') : '',
-		E('a',{href:L.url('admin/cellular/locks')},'打开网络锁定')
-	]);
-}
-
-function identityView() {
-	const info = E('div',{role:'status'});
-	let details = null, slot, request = 0;
-	const action = Kit.action('卡号信息',async () => {
-		if (details) {
-			details = null;
-			info.replaceChildren();
-			action.setAttribute('aria-expanded','false');
-			return;
-		}
-		const revision = ++request;
-		const value = await identityStatus();
-		if (revision !== request) return;
-		if (value.error) throw new Error(value.error);
-		details = value;
-		info.replaceChildren(definitions([['模组 IMEI',value.imei],['IMSI',value.imsi],['ICCID',value.iccid]]));
-		action.setAttribute('aria-expanded','true');
-	});
-	action.setAttribute('aria-expanded','false');
-	return {element:E('div',{},L.hasViewPermission() ? [action,info] : []), update(active) {
-		if (slot === active) return;
-		slot = active;
-		request++;
-		details = null;
-		info.replaceChildren();
-		action.setAttribute('aria-expanded','false');
-	}};
-}
-
-function dashboard(s, extra, live, system, cpu, identity) {
-	const usage = extra.usage || {};
-	return [
-		Kit.card('链路与流量',[
-			live.element,
-			E('div',{class:'c8-home-usage'},[['接口累计接收',s.traffic?.rx],['接口累计发送',s.traffic?.tx],
-				['今日已用',usage.daily_used ?? total(usage.today)],['本计费周期',usage.used ?? total(usage)]].map(([label,value]) =>
-				E('div',{},[E('strong',{},C.text(C.bytes(value))),E('span',{},label)]))),
-			usage.error || extra.error ? E('p',{},C.text(usage.error || extra.error)) : '',
-			definitions([['数据接口',s.l3_device],['会话时长',s.up && s.uptime != null ? duration(s.uptime) : null],
-				['IPv4',s.ipv4],['IPv6',s.ipv6],['APN（配置）',s.apn || '自动'],['PLMN',s.operator],
-				[(s.qos?.kind || 'QCI / 5QI') + (s.qos?.source === 'nas' ? '（网络下发）' : s.qos?.defined ? '（配置值）' : ''),s.qos?.value ?? (s.qos ? '当前会话未返回等级' : null)],['AMBR 下/上',ambr(s.qos)],
-				['DNS',s.dns],['网络注册',registration(s.registration)]])
-		]),
-		Kit.card('设备、局域网与 SIM',[E('div',{class:'c8-home-device'},[
-			E('div',{},systemView(system,cpu)),E('div',{},[definitions([['模组',[s.vendor,s.model]],['基带版本',s.revision],
-			['当前卡槽',C.slots[s.active] || s.active],['SIM 状态',C.simStates[s.sim] || s.sim],
-			['模组温度',s.temperature_c != null ? s.temperature_c+' °C' : null],['拨号状态',s.link_action],
-			...(s.errors?.length ? [['拨号错误',s.errors.map(e => e.code || e)]] : [])
-		]),identity.element])
-		])]),
-		neighboursView(s)
-	];
-}
-
-return view.extend({
+return view.extend(Object.assign({
 	load() {
-		return Promise.all([L.resolveDefault(C.status(),{stale:true}),L.resolveDefault(extras(),{error:'流量数据暂不可用'}),
-			refreshInterval(),L.resolveDefault(systemStatus(),{})]);
+		return Promise.all([C.status(), C.read('extrasStatus'), C.read('dashboardSystem'), C.read('optStatus'), C.pollInterval(), Kit.styles()]);
 	},
-	render([status,extra,interval,system]) {
-		C.styles();
-		if (!document.getElementById('c8-home-styles'))
-			document.head.appendChild(E('link',{id:'c8-home-styles',rel:'stylesheet',href:L.resource('c8cell/home.css')}));
-		const live = rateView();
-		const identity = identityView();
-		let cpu = null;
-		let previous = null;
-		function render() {
-			identity.update(status.active);
-			body.replaceChildren(...dashboard(status,extra,live,system,cpu,identity));
-		}
-		const body = E('div',{});
-		const hero = E('div',{},signalHero({state:'waiting'},system));
-		let last = {state:'waiting'}, receivedAt = performance.now(), lastStamp, nextPoll, ageTimer, generation = 0;
-		let rendered = '';
-		function paintSignal(sample) {
-			if (!hero.isConnected) return;
-			const key = JSON.stringify([sample.state,sample.sim,sample.signal,sample.delayed,Math.floor(system.uptime/60)]);
-			const node = hero.querySelector('.c8-home-signal small');
-			if (key !== rendered) {
-				hero.replaceChildren(signalHero(sample,system));
-				rendered = key;
-			} else if (node && sample.observed && !sample.delayed) {
-				node.textContent = '采样 '+new Date(sample.observed*1000).toLocaleTimeString('zh-CN',{hour12:false});
+	render([status, extra, system, opt, seconds]) {
+		let signal = {state:'waiting'}, cpu = null;
+		const history = [];
+		const root = Kit.view(html`<section class="home-top"><div data-title aria-live="polite"></div><div class="meters" data-meters></div></section>
+			<section class="panel flow-panel"><div class="rate"><dl><div><dt><i style="background:var(--cu-q5)"></i>下载</dt><dd data-down>—</dd></div><div><dt><i style="background:var(--cu-up)"></i>上传</dt><dd data-up>—</dd></div></dl><div data-draw></div></div><dl class="quota" data-quota></dl></section>
+			<div class="cols3"><section data-link></section><section data-device></section><section data-lan></section></div>`);
+		const plot = $('[data-draw]', root);
+
+		/* ---------- headline and meters ---------- */
+		const people = () => (system.leases || []).length;
+		function headline() {
+			const live = signal.state === 'registered' ? signal.signal : null, state = C.modemState(status);
+			if (C.held(extra)) {
+				const {title, note} = C.holdText(extra);
+				return [title, note, C.raise];
 			}
+			const modem = html`<a class="btn" href="${C.url('cellular/advanced/modem')}">去看模组</a>`, sims = html`<a class="btn" href="${C.url('cellular/sim')}">去看 SIM 卡</a>`;
+			if (state === 'off') return ['模组已关闭', '蜂窝网停用中，要在模组页打开。', modem];
+			if (!live && state === 'scan') return ['模组正在扫描小区', '最长约 3 分钟，期间可能断网，扫完会自动恢复。'];
+			if (!live && state === 'lost') return ['模组没有响应', '正在自动重试。' + (status.observed ? '信号暂时读不到，下面的连接信息是 ' + C.when(status.observed) + ' 的。' : ''), modem];
+			const network = live ? [C.rat(live.technology), C.operator(live.operator), live.band ? (C.isNR(live.technology) ? 'n' : 'B') + live.band : ''].filter(Boolean).join(' · ') : '';
+			const wired = extra.wan?.active && extra.wan.active !== 'cellular';
+			if (status.up) return ['网络正常' + (people() ? '，' + people() + ' 台设备在用' : ''), [network, live ? word(live) : states[signal.state], wired ? '现在走有线' : '', status.uptime != null ? '已连接 ' + C.duration(status.uptime) : ''].filter(Boolean).join('，')];
+			const sim = signal.state === 'sim' ? signal.sim : status.sim !== 'READY' ? status.sim : '';
+			if (sim) return [sim === 'NOT INSERTED' ? '没有插 SIM 卡' : 'SIM 卡' + (C.simStates[sim] || '没有就绪'), wired ? '现在走有线上网。' : '解决后会自动拨号。', sims];
+			return [wired ? '走有线上网，蜂窝没有连上' : status.pending || signal.state === 'dialing' ? '正在拨号' : '蜂窝没有连上网', [states[signal.state] || network, status.link_action].filter(Boolean).join('，'), modem];
 		}
-		function showAge() {
-			clearTimeout(ageTimer);
-			if (!last || !hero.isConnected) return;
-			const age = performance.now() - receivedAt;
-			if (age >= 15000) {
-				last = null;
-				paintSignal({state:'stale'});
-				return;
+		function showSignal() {
+			const [title, note, action] = headline(), live = signal.state === 'registered' ? signal.signal : {};
+			Kit.paint($('[data-title]', root), html`<h1>${Kit.clauses(title)}</h1><p>${note}</p>${action ? html`<p style="margin-top:16px">${action}</p>` : ''}`);
+			Kit.paint($('[data-meters]', root), [['RSRP','dBm',-125,-70],['RSRQ','dB',-20,-3],['SINR','dB',-10,30]].map(([name, unit, low, high]) => {
+				const value = live[name.toLowerCase()];
+				return html`<div class="meter"><span>${name}</span>${Kit.cells(value, low, high)}<output>${value == null ? '—' : html`${C.minus(value)} <small>${unit}</small>`}</output></div>`;
+			}));
+		}
+
+		/* ---------- throughput ---------- */
+		function draw(W) {
+			const H = 160, mid = 114, x = i => i * (W - 2) / (POINTS - 1), points = history.map((p, i) => [i + POINTS - history.length, p]).filter(([, p]) => p);
+			const base = html`<line x1="0" x2="${W}" y1="${mid + 1}" y2="${mid + 1}" stroke="var(--cu-hairline)"/>`;
+			if (points.length < 2) return Kit.svg(W, H, html`${base}<text class="axis" x="${W / 2}" y="${mid - 28}" text-anchor="middle">${history.length > 6 ? '没有速率数据，恢复后继续画' : '正在收集速率'}</text>`, '还没有速率数据');
+			const top = Math.max(125000, ...points.map(([, p]) => Math.max(p.rx, p.tx))) * 1.1, bits = top * 8, pow = 10 ** Math.floor(Math.log10(bits)), mark = [5, 2, 1].find(k => k * pow <= bits) * pow;
+			// Runs are split at gaps, so an outage shows as missing data and not as zero.
+			const runs = [];
+			for (const entry of points) { const run = runs[runs.length - 1]; if (run && run[run.length - 1][0] === entry[0] - 1) run.push(entry); else runs.push([entry]); }
+			const shape = (key, y0, dir, scale, color, opacity) => runs.filter(run => run.length > 1).map(run => {
+				const line = run.map(([i, p], n) => (n ? 'L' : 'M') + x(i).toFixed(1) + ' ' + (y0 + dir * p[key] / top * scale).toFixed(1)).join('');
+				return html`<path d="${line}L${x(run[run.length - 1][0]).toFixed(1)} ${y0}L${x(run[0][0]).toFixed(1)} ${y0}Z" fill="${color}" opacity="${opacity}"/><path d="${line}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round"/>`;
+			});
+			const level = mid - mark / 8 / top * 100, [n, unit] = speed(mark / 8);
+			return Kit.svg(W, H, html`<line x1="0" x2="${W}" y1="${level}" y2="${level}" stroke="var(--cu-hairline)"/><text class="axis" x="${W}" y="${level - 5}" text-anchor="end">${Number(n)} ${unit}</text>
+				${shape('rx', mid, -1, 100, 'var(--cu-q5)', .2)}${shape('tx', mid + 2, 1, 26, 'var(--cu-up)', .22)}${base}
+				<text class="axis" x="0" y="${H - 1}">60 秒前</text><text class="axis" x="${W}" y="${H - 1}" text-anchor="end">现在</text>`, '最近一分钟的下载与上传速率');
+		}
+		function showRate(next) {
+			history.push(next);
+			if (history.length > POINTS) history.shift();
+			for (const [part, key] of [['down','rx'],['up','tx']]) {
+				const [n, unit] = next ? speed(next[key]) : ['—', ''];
+				Kit.paint($('[data-' + part + ']', root), html`${n} <small>${unit}</small>`);
 			}
-			paintSignal(age >= 5000 && last.state === 'registered' ? {...last,delayed:true} : last);
-			ageTimer = setTimeout(showAge,(age < 5000 ? 5000 : 15000) - age);
+			plot.redraw();
 		}
-		async function refreshSignal() {
-			if (!hero.isConnected || document.hidden) return;
-			const token = ++generation;
-			const start = performance.now();
-			let deadline;
-			const sample = await Promise.race([
-				liveSignal().catch(() => null),
-				new Promise(resolve => { deadline = setTimeout(() => resolve(null),6000); })
-			]);
-			clearTimeout(deadline);
-			if (token !== generation || !hero.isConnected || document.hidden) return;
-			const valid = sample?.state === 'registered' && !sample.error &&
-				Number.isFinite(sample.signal?.rsrp) && Number.isFinite(sample.observed);
-			if (valid) {
-				// A repeated cached reading must not extend its own lifetime.
-				const stamp = sample.sampled ?? sample.observed;
-				if (stamp !== lastStamp) {
-					lastStamp = stamp;
-					last = sample;
-					receivedAt = performance.now();
-					showAge();
-				}
-			} else if (!sample?.error && ['off','dialing','searching','unregistered','limited','denied','sim'].includes(sample?.state)) {
-				last = {state:sample.state,sim:sample.sim};
-				receivedAt = performance.now();
-				showAge();
-			}
-			nextPoll = setTimeout(refreshSignal,Math.max(350,1500 - (performance.now() - start)));
+
+		/* ---------- details ---------- */
+		const amount = bytes => { const [n, unit] = C.size(bytes); return html`${n} <small>${unit}</small>`; };
+		function show() {
+			const usage = extra.usage || {}, known = !!usage.cycle_start, quota = (usage.quota_mib || 0) * 1048576, used = usage.used ?? (known ? usage.rx + usage.tx : null);
+			const start = new Date((usage.cycle_start || '') + 'T00:00'), end = new Date((usage.cycle_end || '') + 'T00:00'), gone = (Date.now() - start) / 86400000, pace = gone >= 1 ? used / gone * (end - start) / 86400000 : null;
+			Kit.paint($('[data-quota]', root), html`<div><dt><a href="${C.url('cellular/traffic/usage')}">今天的流量</a></dt><dd>${amount(usage.daily_used ?? (usage.today ? usage.today.rx + usage.today.tx : null))}</dd></div>
+				<div><dt>本期${usage.days_left != null ? '，还剩 ' + usage.days_left + ' 天' : ''}</dt><dd>${amount(used)}${quota ? html` <small>/ ${C.bytes(quota)}</small>` : ''}</dd>
+				${quota ? html`<div class="line"><i style="width:${Math.min(100, 100 * used / quota).toFixed(1)}%"></i></div>` : ''}<p>${usage.error || extra.error || (quota && used >= quota ? '已用完' : pace != null ? '照这样到期末约 ' + C.bytes(pace) : '')}</p></div>`);
+
+			const serving = C.servingSignal(status), now = opt.status || {}, mode = opt.settings?.mode, switched = now.switches_today;
+			const optimizer = !mode ? null : mode === 'off' ? '已关闭' : now.pause_until ? '暂停到 ' + C.when(now.pause_until) : (mode === 'auto' ? '自动' : '只建议') + (now.trial ? '，正在试用 ' + C.labelName(now.trial.target) : switched ? '，今天换过 ' + switched + ' 次' : '');
+			const more = (key, rows) => html`<details class="more" data-keep="${key}"><summary data-keep="${key}-s">更多</summary>${Kit.facts(rows)}</details>`;
+			const list = value => [].concat(value || []).filter(Boolean).join('，');
+			Kit.paint($('[data-link]', root), html`<div class="sec-title"><h2>蜂窝连接</h2><a href="${C.url('cellular/locks')}">网络锁定</a></div>
+				${Kit.facts([['小区', serving.pci != null ? C.cellName(serving.technology, serving.channel, serving.pci) : null], optimizer && ['智能优化', html`<a href="${C.url('cellular/optimizer')}">${optimizer}</a>`], ['IPv4', list(status.ipv4)], ['IPv6', list(status.ipv6)], ['APN', status.apn || '自动'],
+					[status.qos?.kind || '5QI', status.qos?.value != null ? status.qos.value + (status.qos.source === 'nas' ? '，网络下发' : status.qos.defined ? '，配置值' : '') : null], ['AMBR 下/上', status.qos && (status.qos.dl_ambr_kbps != null || status.qos.ul_ambr_kbps != null) ? kbps(status.qos.dl_ambr_kbps) + ' / ' + kbps(status.qos.ul_ambr_kbps) + ' Mbps' : null], ['DNS', list(status.dns)]])}
+				${more('link', [['数据接口', status.l3_device], ['PLMN', status.operator], ['网络注册', list((status.registration || []).map(registered))], ['载波', now.serving?.ca], ['连接后接收', C.bytes(status.traffic?.rx)], ['连接后发送', C.bytes(status.traffic?.tx)], status.errors?.length ? ['拨号错误', list(status.errors.map(e => e.code || e))] : null])}`);
+			const memory = system.memory || {}, disk = system.storage || {}, sensors = (system.sensors || []).filter(row => Number.isFinite(row.value));
+			const heat = sensors.find(row => /cpu/i.test(row.name)) || sensors[0];
+			Kit.paint($('[data-device]', root), html`<div class="sec-title"><h2>设备</h2><a href="${C.url('cellular/sim')}">SIM 卡</a></div>
+				${Kit.facts([['模组', [status.vendor, status.model].filter(Boolean).join(' ')], ['当前卡槽', [C.slots[status.active] || status.active, C.simStates[status.sim] || status.sim].filter(Boolean).join('，')], ['模组温度', status.temperature_c != null ? status.temperature_c + ' °C' : null],
+					['CPU', [cpu == null ? '' : cpu + '%', heat ? Math.round(heat.value) + ' °C' : ''].filter(Boolean).join('，')], ['内存', percent(memory.MemTotal - memory.MemAvailable, memory.MemTotal)], ['存储', percent(disk.used, disk.total)], ['已运行', C.duration(system.uptime)]])}
+				${more('device', [['基带版本', status.revision], ['拨号状态', status.link_action], ...(system.access_points || []).map(ap => ['无线 AP', (ap.ssid || '无线网络') + (ap.up ? '，运行中' : '，没有运行') + (ap.hidden ? '，隐藏' : '')]), ...sensors.filter(row => row !== heat).map(row => [row.name, Math.round(row.value) + ' °C'])])}`);
+			Kit.paint($('[data-lan]', root), html`<div class="sec-title"><h2>局域网</h2><small class="muted">${list(system.lan)}</small></div>
+				${people() ? Kit.facts(system.leases.map(row => [row.host || row.mac || '未命名设备', html`<span title="${row.mac || ''}">${row.address}</span>`])) : html`<p class="muted" style="margin-top:14px">还没有设备连上来</p>`}`);
+			showSignal();
 		}
-		function visibility() {
-			++generation;
-			clearTimeout(nextPoll);
-			clearTimeout(ageTimer);
-			if (!hero.isConnected) return document.removeEventListener('visibilitychange',visibility);
+
+		/* ---------- acquisition ---------- */
+		const here = C.alive(root);
+		let last = null, receivedAt = 0, stamp = null, timer = null, previous = null;
+		// A held reading stays on screen while the modem is busy, but never longer than 15 seconds.
+		async function readSignal() {
+			timer = null;
+			if (!here()) return;
+			const begin = performance.now();
 			if (!document.hidden) {
-				showAge();
-				refreshSignal();
+				const sample = await Promise.race([C.read('liveSignal'), new Promise(resolve => setTimeout(() => resolve({error:'timeout'}), 6000))]);
+				if (!here()) return;
+				const id = sample.sampled ?? sample.observed;
+				if (sample.state === 'registered' && !sample.error && Number.isFinite(sample.signal?.rsrp)) {
+					// A repeated cached reading must not extend its own lifetime.
+					if (id !== stamp) { stamp = id; last = sample; receivedAt = performance.now(); }
+				} else if (!sample.error && ['off','dialing','searching','unregistered','limited','denied','sim'].includes(sample.state)) {
+					last = {state:sample.state, sim:sample.sim};
+					receivedAt = performance.now();
+				}
+				if (last && performance.now() - receivedAt > 15000) last = {state:'stale'};
+				if (last) { signal = last; showSignal(); }
 			}
+			timer = window.setTimeout(readSignal, Math.max(350, 1500 - (performance.now() - begin)));
 		}
-		document.addEventListener('visibilitychange',visibility);
-		nextPoll = setTimeout(visibility,0);
-		render();
-		poll.add(async () => {
-			const [next,usage,sys] = await Promise.all([
-				C.status().catch(() => ({...status,stale:true})),
-				extras().catch(() => ({...extra,error:'流量刷新失败，保留上次数据'})),
-				systemStatus().catch(() => ({}))
-			]);
-			const ticks = sys.cpu_total - system.cpu_total, idle = sys.cpu_idle - system.cpu_idle;
-			cpu = ticks > 0 && idle >= 0 && idle <= ticks ? Math.round(100*(ticks-idle)/ticks) : null;
-			system = sys;
-			status = next;
-			extra = usage;
-			render();
-		},interval);
-		const sample = async () => {
-			if (!body.isConnected) {
-				document.removeEventListener('visibilitychange',visibility);
-				clearTimeout(nextPoll);
-				clearTimeout(ageTimer);
-				poll.remove(sample);
-				return;
-			}
-			if (document.hidden) { previous = null; return; }
-			const current = await counters().catch(() => ({}));
-			current.active = status.active;
-			const valid = total(current) != null && Number.isFinite(current.sampled);
-			live.update(valid ? rates(previous,current) : null);
+		C.every(1, root, async () => {
+			const current = await C.read('linkCounters');
+			const valid = !current.error && Number.isFinite(current.rx) && Number.isFinite(current.tx) && Number.isFinite(current.sampled);
+			showRate(valid ? rates(previous, current) : null);
 			previous = valid ? current : null;
-		};
-		poll.add(sample,1);
-		return Kit.panel(E('div',{class:'c8-home'},[hero,body]));
-	},
-	handleSave:null, handleSaveApply:null, handleReset:null
-});
+		});
+		C.every(seconds, root, async () => {
+			const [a, b, c, d] = await Promise.all([C.status(), C.read('extrasStatus'), C.read('dashboardSystem'), C.read('optStatus')]);
+			status = a.error ? {...status, stale:true} : a;
+			if (!b.error) extra = b;
+			if (!d.error) opt = d;
+			if (!c.error) {
+				const ticks = c.cpu_total - system.cpu_total, idle = c.cpu_idle - system.cpu_idle;
+				cpu = ticks > 0 && idle >= 0 && idle <= ticks ? Math.round(100 * (ticks - idle) / ticks) : null;
+				system = c;
+			}
+			show();
+		});
+		Kit.chart(plot, draw);
+		show();
+		timer = window.setTimeout(readSignal, 0);
+		return root;
+	}
+}, C.nobuttons));

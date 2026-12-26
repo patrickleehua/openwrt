@@ -46,12 +46,12 @@
 			]
 		}
 	},
-	"admin/cellular/sim": {
-		"title": "双 SIM 卡",
+	"admin/cellular/optimizer": {
+		"title": "智能优化",
 		"order": 10,
 		"action": {
 			"type": "view",
-			"path": "c8cell_sim"
+			"path": "c8cell_optimizer"
 		},
 		"depends": {
 			"acl": [
@@ -72,22 +72,9 @@
 			]
 		}
 	},
-	"admin/cellular/optimizer": {
-		"title": "智能优化",
-		"order": 22,
-		"action": {
-			"type": "view",
-			"path": "c8cell_optimizer"
-		},
-		"depends": {
-			"acl": [
-				"c8-cellular"
-			]
-		}
-	},
 	"admin/cellular/placement": {
 		"title": "摆放向导",
-		"order": 24,
+		"order": 30,
 		"action": {
 			"type": "view",
 			"path": "c8cell_placement"
@@ -98,9 +85,34 @@
 			]
 		}
 	},
+	"admin/cellular/sim": {
+		"title": "SIM 卡",
+		"order": 40,
+		"action": {
+			"type": "view",
+			"path": "c8cell_sim"
+		},
+		"depends": {
+			"acl": [
+				"c8-cellular"
+			]
+		}
+	},
 	"admin/cellular/sms": {
 		"title": "短信",
-		"order": 30,
+		"order": 50,
+		"action": {
+			"type": "firstchild"
+		},
+		"depends": {
+			"acl": [
+				"c8-cellular"
+			]
+		}
+	},
+	"admin/cellular/sms/inbox": {
+		"title": "收件箱",
+		"order": 10,
 		"action": {
 			"type": "view",
 			"path": "c8cell_sms"
@@ -111,64 +123,12 @@
 			]
 		}
 	},
-	"admin/cellular/sms-forward": {
-		"title": "短信转发",
-		"order": 40,
+	"admin/cellular/sms/forward": {
+		"title": "转发",
+		"order": 20,
 		"action": {
 			"type": "view",
-			"path": "c8cell_sms_forward"
-		},
-		"depends": {
-			"acl": [
-				"c8-cellular"
-			]
-		}
-	},
-	"admin/cellular/at": {
-		"title": "AT 终端",
-		"order": 50,
-		"action": {
-			"type": "view",
-			"path": "c8cell_at"
-		},
-		"depends": {
-			"acl": [
-				"c8-cellular"
-			]
-		}
-	},
-	"admin/cellular/ttl": {
-		"title": "TTL",
-		"order": 60,
-		"action": {
-			"type": "view",
-			"path": "c8cell_ttl"
-		},
-		"depends": {
-			"acl": [
-				"c8-cellular"
-			]
-		}
-	},
-	"admin/cellular/device": {
-		"title": "设备管理",
-		"order": 70,
-		"action": {
-			"type": "view",
-			"path": "c8cell_device"
-		},
-		"depends": {
-			"acl": [
-				"c8-cellular"
-			]
-		}
-	},
-	"admin/cellular/settings": {
-		"title": "适配设置",
-		"order": 80,
-		"action": {
-			"type": "view",
-			"path": "c8cell_settings"
+			"path": "c8cell_forward"
 		},
 		"depends": {
 			"acl": [
@@ -177,8 +137,20 @@
 		}
 	},
 	"admin/cellular/traffic": {
-		"title": "流量统计",
-		"order": 90,
+		"title": "流量",
+		"order": 60,
+		"action": {
+			"type": "firstchild"
+		},
+		"depends": {
+			"acl": [
+				"c8-cellular"
+			]
+		}
+	},
+	"admin/cellular/traffic/usage": {
+		"title": "用量",
+		"order": 10,
 		"action": {
 			"type": "view",
 			"path": "c8cell_traffic"
@@ -189,12 +161,129 @@
 			]
 		}
 	},
-	"admin/cellular/simcard": {
-		"title": "SIM 卡设置",
-		"order": 100,
+	"admin/cellular/traffic/plan": {
+		"title": "套餐与限额",
+		"order": 20,
 		"action": {
 			"type": "view",
-			"path": "c8cell_simcard"
+			"path": "c8cell_plan"
+		},
+		"depends": {
+			"acl": [
+				"c8-cellular"
+			]
+		}
+	},
+	"admin/cellular/advanced": {
+		"title": "高级设置",
+		"order": 70,
+		"action": {
+			"type": "firstchild"
+		},
+		"depends": {
+			"acl": [
+				"c8-cellular"
+			]
+		}
+	},
+	"admin/cellular/advanced/modem": {
+		"title": "模组",
+		"order": 10,
+		"action": {
+			"type": "view",
+			"path": "c8cell_modem"
+		},
+		"depends": {
+			"acl": [
+				"c8-cellular"
+			]
+		}
+	},
+	"admin/cellular/advanced/exit": {
+		"title": "出口与 TTL",
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "c8cell_exit"
+		},
+		"depends": {
+			"acl": [
+				"c8-cellular"
+			]
+		}
+	},
+	"admin/cellular/advanced/at": {
+		"title": "AT 终端",
+		"order": 30,
+		"action": {
+			"type": "view",
+			"path": "c8cell_at"
+		},
+		"depends": {
+			"acl": [
+				"c8-cellular"
+			]
+		}
+	},
+	"admin/cellular/simcard": {
+		"action": {
+			"type": "alias",
+			"path": "admin/cellular/sim"
+		},
+		"depends": {
+			"acl": [
+				"c8-cellular"
+			]
+		}
+	},
+	"admin/cellular/sms-forward": {
+		"action": {
+			"type": "alias",
+			"path": "admin/cellular/sms/forward"
+		},
+		"depends": {
+			"acl": [
+				"c8-cellular"
+			]
+		}
+	},
+	"admin/cellular/device": {
+		"action": {
+			"type": "alias",
+			"path": "admin/cellular/advanced/modem"
+		},
+		"depends": {
+			"acl": [
+				"c8-cellular"
+			]
+		}
+	},
+	"admin/cellular/settings": {
+		"action": {
+			"type": "alias",
+			"path": "admin/cellular/advanced/exit"
+		},
+		"depends": {
+			"acl": [
+				"c8-cellular"
+			]
+		}
+	},
+	"admin/cellular/ttl": {
+		"action": {
+			"type": "alias",
+			"path": "admin/cellular/advanced/exit"
+		},
+		"depends": {
+			"acl": [
+				"c8-cellular"
+			]
+		}
+	},
+	"admin/cellular/at": {
+		"action": {
+			"type": "alias",
+			"path": "admin/cellular/advanced/at"
 		},
 		"depends": {
 			"acl": [

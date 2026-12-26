@@ -1,915 +1,551 @@
 'use strict';
 'require view';
-'require rpc';
-'require poll';
 'require c8cell.dashboard as C';
 'require cellular.ui-kit as Kit';
 
-const rpcStatus = rpc.declare({object:'c8.cellular', method:'optStatus', reject:true, nobatch:true});
-const rpcSave = rpc.declare({object:'c8.cellular', method:'saveOptimizer', reject:true, nobatch:true,
-	params:['mode','decision_minutes','min_dwell_minutes','gain_percent','quiet_hours','speedtest_url','speedtest_daily_mb',
-		'cloud_enabled','cloud_mode','cloud_url','cloud_token','clear_cloud_token',
-		'provider_protocol','provider_base_url','provider_model','provider_api_key','clear_provider_api_key',
-		'provider_json_mode','provider_effort']});
-const rpcCommand = rpc.declare({object:'c8.cellular', method:'optCommand', params:['command','country'], reject:true, nobatch:true});
-const rpcModels = rpc.declare({object:'c8.cellular', method:'optModels', params:['protocol','base_url','api_key'],
-	reject:true, nobatch:true});
-const rpcTest = rpc.declare({object:'c8.cellular', method:'optTestModel',
-	params:['protocol','base_url','model','api_key','json_mode','effort'], reject:true, nobatch:true});
-const rpcInsights = rpc.declare({object:'c8.cellular', method:'optInsights', reject:true, nobatch:true});
-const rpcWifi = rpc.declare({object:'c8.cellular', method:'saveWifi', params:['enabled','allow_dfs'], reject:true, nobatch:true});
-
-const modes = [['off','关闭','停止学习，不改动小区锁定'],['suggest','只建议','持续学习，只在日志里给出建议'],
-	['auto','自动','按策略试切换，变差自动回退']];
-const cloudModes = [['direct','直连模型','路由器直接调用模型 API'],['relay','自建中转','路由器只连接你自己的中转服务']];
-const protocols = [['anthropic_messages','Anthropic Messages'],['openai_responses','OpenAI Responses'],
-	['openai_chat_completions','OpenAI Chat Completions']];
+const html = Kit.html, $ = Kit.$, $$ = Kit.$$;
 const presets = [
-	['anthropic','Anthropic','anthropic_messages','https://api.anthropic.com'],
-	['openai','OpenAI','openai_responses','https://api.openai.com/v1'],
 	['deepseek','DeepSeek','openai_chat_completions','https://api.deepseek.com/v1'],
 	['bailian','阿里云百炼','openai_chat_completions','https://dashscope.aliyuncs.com/compatible-mode/v1'],
 	['ark','火山方舟','openai_chat_completions','https://ark.cn-beijing.volces.com/api/v3'],
 	['kimi','Kimi 月之暗面','openai_chat_completions','https://api.moonshot.cn/v1'],
 	['glm','智谱 GLM','openai_chat_completions','https://open.bigmodel.cn/api/paas/v4'],
-	['custom','自定义（OpenAI 兼容）','openai_chat_completions','']
+	['anthropic','Anthropic','anthropic_messages','https://api.anthropic.com'],
+	['openai','OpenAI','openai_responses','https://api.openai.com/v1'],
+	['custom','自定义','openai_chat_completions','']
 ];
-const jsonModes = [['prompt','提示词约束'],['object','JSON 对象'],['schema','JSON Schema']];
+const protocols = [['openai_chat_completions','OpenAI Chat Completions'],['openai_responses','OpenAI Responses'],['anthropic_messages','Anthropic Messages']];
+const jsonModes = [['prompt','用提示词约束'],['object','JSON 对象'],['schema','JSON Schema']];
 const efforts = [['','默认'],['low','低'],['medium','中'],['high','高']];
-const kinds = {action:['切换','success'],rollback:['回退','warning'],guard:['兜底','danger'],suggest:['建议','info'],
-	cloud:['云端','info'],error:['错误','danger'],info:['信息','neutral']};
-const owners = {optimizer:'优化器',inherited:'启动前已有',manual:'手动设置'};
-const NS = 'http://www.w3.org/2000/svg';
-const ARC = 'M50 8a42 42 0 1 1 0 84a42 42 0 1 1 0-84';
-let uid = 0;
-
-async function checked(promise) {
-	const value = await promise;
-	if (value?.error) throw new Error(value.error);
-	return value;
-}
-function t(value) { return document.createTextNode(value == null || value === '' ? '—' : String(value)); }
-function words(...parts) { return parts.filter(v => v != null && v !== '').join(' · '); }
-function unit(value, suffix) { return value == null || value === '' ? null : value + suffix; }
-function nextId(prefix) { return 'c8o-' + prefix + '-' + (++uid); }
-function styles() {
-	C.styles();
-	if (!document.getElementById('c8o-styles'))
-		document.head.appendChild(E('link',{id:'c8o-styles', rel:'stylesheet', href:L.resource('c8cell/optimizer.css')}));
-}
-function stamp(epoch) {
-	if (!epoch) return '—';
-	const date = new Date(epoch * 1000), now = new Date();
-	const hm = date.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit', hour12:false});
-	return date.toDateString() === now.toDateString() ? hm :
-		String(date.getMonth() + 1).padStart(2,'0') + '-' + String(date.getDate()).padStart(2,'0') + ' ' + hm;
-}
-function clockOf(seconds) {
-	const s = Math.max(0, Math.round(Number(seconds) || 0));
-	return Math.floor(s / 60) + ':' + String(s % 60).padStart(2,'0');
-}
-function tone(q) {
-	return q == null ? 'neutral' : q >= 70 ? 'success' : q >= 50 ? 'info' : q >= 30 ? 'warning' : 'danger';
-}
-function originOf(url) {
-	try { return new URL(url).origin; } catch (error) { return ''; }
-}
-function normalUrl(url) { return String(url || '').trim().replace(/\/+$/,'').toLowerCase(); }
-function svg(tag, attrs, children) {
-	const node = document.createElementNS(NS, tag);
-	for (const [key, value] of Object.entries(attrs || {})) node.setAttribute(key, value);
-	for (const child of children || []) node.appendChild(child);
-	return node;
-}
-// 270° arc gauge; the value arc and number share the quality tone.
-function gauge(label) {
-	const arc = () => svg('path',{d:ARC, pathLength:100, transform:'rotate(-135 50 50)'});
-	const track = arc(), fill = arc();
-	track.setAttribute('class','c8o-gauge-track');
-	fill.setAttribute('class','c8o-gauge-fill');
-	const number = E('strong',{},'—'), caption = E('span',{},label);
-	const node = E('div',{class:'c8o-gauge', role:'meter', 'aria-label':label, 'aria-valuemin':0, 'aria-valuemax':100,
-		'data-tone':'neutral'}, [svg('svg',{viewBox:'0 0 100 100', 'aria-hidden':'true', focusable:'false'},[track, fill]),
-		E('div',{class:'c8o-gauge-label'},[number, caption])]);
-	return {node, caption, set(value, text, digits = 0) {
-		const v = value == null || !Number.isFinite(Number(value)) ? null : Math.max(0, Math.min(100, Number(value)));
-		node.setAttribute('data-tone', tone(v));
-		fill.style.strokeDashoffset = 75 - (v == null ? 0 : v * .75);
-		number.textContent = v == null ? '—' : Number(value).toFixed(digits);
-		if (v == null) { node.removeAttribute('aria-valuenow'); node.removeAttribute('aria-valuetext'); }
-		else { node.setAttribute('aria-valuenow', v); node.setAttribute('aria-valuetext', text || String(v)); }
-	}};
-}
-function numberInput(value, min, max) {
-	const node = E('input',{type:'number', min, max, step:1, required:true, inputmode:'numeric', class:'cbi-input-text'});
-	node.value = value;
-	return node;
-}
-function textInput(value, attrs) {
-	const node = E('input',Object.assign({type:'text', class:'cbi-input-text', spellcheck:'false'}, attrs));
-	node.value = value ?? '';
-	return node;
-}
-function select(options, value) {
-	const node = E('select',{class:'cbi-input-select'}, options.map(([v, l]) => E('option',{value:v},[l])));
-	node.value = value;
-	return node;
-}
-function checkbox(value) {
-	const node = E('input',{type:'checkbox'});
-	node.checked = !!value;
-	return node;
-}
-function integer(node, label) {
-	if (!node.reportValidity() || !Number.isInteger(node.valueAsNumber)) throw new Error(label + '须为有效整数');
-	return node.valueAsNumber;
-}
-// Kit.field keeps the visible <label>; the hint is linked by aria-describedby so the accessible name stays short.
-function field(label, control, hint, wide) {
-	const node = Kit.field(label, control);
-	const cls = 'c8o-field' + (wide ? ' c8o-wide' : '');
-	if (!hint) return E('div',{class:cls},[node]);
-	const note = E('small',{class:'c8o-hint', id:nextId('hint')},[hint]);
-	control.setAttribute('aria-describedby', note.id);
-	return E('div',{class:cls},[node, note]);
-}
-// Segmented choice built from real radio buttons, so arrow keys and screen readers work natively.
-function segmented(legend, name, options, value) {
-	const inputs = options.map(([v, title, detail]) => {
-		const titleId = nextId('t'), detailId = nextId('d');
-		const input = E('input',{type:'radio', name, value:v, 'aria-labelledby':titleId, 'aria-describedby':detailId});
-		input.checked = v === value;
-		return [input, E('label',{class:'c8o-choice-option'},[input,
-			E('span',{},[E('strong',{id:titleId},[title]), E('small',{id:detailId},[detail])])])];
-	});
-	return {
-		node: E('fieldset',{class:'c8o-choice'},[E('legend',{},[legend]),
-			E('div',{class:'c8o-choice-options', style:'--count:' + options.length}, inputs.map(([, l]) => l))]),
-		inputs: inputs.map(([i]) => i),
-		get value() { return (inputs.find(([i]) => i.checked) || inputs[0])[0].value; }
-	};
-}
-function card(cls, title, children, aside) {
-	return E('section',{class:'c8o-card ' + cls},[
-		title ? E('div',{class:'c8o-card-head'},[E('h3',{},[title]), aside || '']) : '',
-		...children
-	]);
-}
-
-/* ---------- 数据与分析 ---------- */
-const actions = {keep:['保持当前','neutral'], switch:['切换小区','success'], unlock:['恢复自动选网','info'], explore:['探索试运行','warning']};
-const sources = {local:'本地规则', model:'判断模型', cloud:'云端'};
-const exchangeKinds = {decide:'决策请求', policy:'策略请求', report:'统计上报', direct:'直连决策', test:'测试连接'};
+const regions = [['CN','中国大陆'],['HK','中国香港'],['TW','中国台湾'],['JP','日本'],['SG','新加坡'],['US','美国'],['GB','英国'],['DE','德国']];
+const exchanges = {decide:'决策请求', policy:'策略请求', report:'统计上报', direct:'决策请求', test:'测试连接'};
+const triggers = {manual:'手动', hourly:'每小时', startup:'启动时读取', expired:'策略过期', perf_drop:'质量下降', cell_change:'首选小区不可用', trial_done:'试运行结束', guard_unlock:'断网解锁'};
+const pages = [['','运行'],['why','判断依据'],['wifi','无线信道'],['settings','设置']];
 // IMEI/IMSI are 15 digits, ICCID 19-20: none of these may ever appear in what leaves the router.
 const IDENTIFIER = /(^|[^0-9])[0-9]{15,20}([^0-9]|$)/;
+const fixed = (value, digits = 0) => value == null || !Number.isFinite(Number(value)) ? '—' : Number(value).toFixed(digits);
+const normal = url => String(url || '').trim().replace(/\/+$/, '').toLowerCase();
+const origin = url => { try { return new URL(url).origin; } catch (error) { return ''; } };
+const hour = h => String(h).padStart(2, '0');
+const pretty = value => {
+	if (typeof value !== 'string') return JSON.stringify(value, null, 2);
+	try { return JSON.stringify(JSON.parse(value), null, 2); } catch (error) { return value; }
+};
 
-function pct(value) { return value == null || !Number.isFinite(Number(value)) ? null : Math.round(Number(value) * 100); }
-function fixed(value, digits = 1) { return value == null || !Number.isFinite(Number(value)) ? null : Number(value).toFixed(digits); }
-function pretty(value) {
-	if (value == null) return null;
-	if (typeof value === 'string') {
-		try { return JSON.stringify(JSON.parse(value), null, 2); } catch (error) { return value; }
-	}
-	return JSON.stringify(value, null, 2);
-}
-async function copyText(text) {
-	if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
-	const area = E('textarea',{readonly:'', style:'position:fixed;inset-inline-start:-9999px;top:0;opacity:0'});
-	area.value = text;
-	document.body.appendChild(area);
-	area.select();
-	try { if (!document.execCommand('copy')) throw new Error('浏览器不允许复制'); }
-	finally { area.remove(); }
-}
-function codeBlock(title, value, hint) {
-	const text = pretty(value);
-	const button = E('button',{type:'button', class:'btn cbi-button-neutral c8o-copy', 'aria-label':'复制' + title, disabled:text == null ? '' : null},'复制');
-	button.addEventListener('click', async () => {
-		try { await copyText(text); button.textContent = '已复制'; }
-		catch (error) { button.textContent = '复制失败'; }
-		window.setTimeout(() => { button.textContent = '复制'; }, 1500);
-	});
-	return E('div',{class:'c8o-code'},[
-		E('div',{class:'c8o-code-head'},[E('strong',{},[title]), hint ? E('small',{class:'c8o-muted'},[hint]) : '', button]),
-		text == null ? E('p',{class:'c8o-muted c8o-code-empty'},'（无）') : E('pre',{tabindex:0, 'aria-label':title},[text])
-	]);
-}
-// Range strip 0–100: model mean ± sd as a band, history as a diamond, current quality and switch threshold as rules.
-function rangeStrip(c, now, required) {
-	const clamp = v => Math.max(0, Math.min(100, Number(v)));
-	const mean = Number(c.predicted_q), sd = Math.abs(Number(c.predicted_sd)) || 0;
-	const parts = [];
-	if (now != null) parts.push(E('i',{class:'c8o-range-now', style:'--at:' + clamp(now)}));
-	if (required != null) parts.push(E('i',{class:'c8o-range-need', style:'--at:' + clamp(required)}));
-	if (Number.isFinite(mean)) {
-		parts.push(E('i',{class:'c8o-range-band', style:'--from:' + clamp(mean - sd) + ';--to:' + clamp(mean + sd)}));
-		parts.push(E('i',{class:'c8o-range-mean', 'data-tone':tone(mean), style:'--at:' + clamp(mean)}));
-	}
-	if (c.history_q != null && Number.isFinite(Number(c.history_q)))
-		parts.push(E('i',{class:'c8o-range-hist', style:'--at:' + clamp(c.history_q)}));
-	return E('div',{class:'c8o-range', 'aria-hidden':'true'}, parts);
-}
-function stage(n, title, hint, body) {
-	return E('li',{class:'c8o-stage'},[
-		E('div',{class:'c8o-stage-label'},[E('span',{class:'c8o-stage-num', 'aria-hidden':'true'},[String(n)]),
-			E('div',{},[E('strong',{},[title]), E('small',{class:'c8o-muted'},[hint])])]),
-		E('div',{class:'c8o-stage-body'}, body)]);
-}
-function analysisView(a) {
-	if (!a) return E('div',{class:'c8o-empty'},[E('strong',{},'还没有分析结果'),
-		E('p',{class:'c8o-muted'},'优化器每个决策周期会在这里展示完整推理：测量 → 预测 → 门槛 → 结论。')]);
-	const k = a.kpi || {}, choice = a.choice || {}, pol = a.policy || {};
-	const now = a.q_now == null ? null : Number(a.q_now);
-	const required = now != null && a.gain_required_pct != null ? now * (1 + Number(a.gain_required_pct) / 100) : null;
-	const chip = (label, value, wide) => E('div',{class:'c8o-chip' + (wide ? ' c8o-chip-main' : '')},[E('span',{},[label]), E('strong',{},[t(value)])]);
-	const [actionLabel, actionTone] = actions[choice.action] || [choice.action || '—', 'neutral'];
-	const rows = a.candidates || [];
-	return E('ol',{class:'c8o-pipeline'},[
-		stage(1,'测量','最近窗口的实测数据' + (a.t ? ' · ' + stamp(a.t) : ''),[E('div',{class:'c8o-chips'},[
-			chip('当前质量', fixed(now), true),
-			chip('信号分', fixed(k.sig)), chip('延迟 p50', unit(k.rtt50,' ms')), chip('延迟 p95', unit(k.rtt95,' ms')),
-			chip('丢包', unit(k.loss,'%')), chip('掉线', unit(k.drops,' 次')), chip('故障', unit(k.fault,' 次')),
-			chip('下载', unit(k.dl,' Mbps')), chip('RSRP', unit(k.rsrp,' dBm')), chip('SINR', unit(k.sinr,' dB')), chip('样本', unit(k.n,' 个'))]),
-			a.current ? E('p',{class:'c8o-muted'},[words('当前小区 ' + (a.current.label || '—'),
-				a.current.history_q != null ? '本时段历史 ' + fixed(a.current.history_q) + ' 分' : null,
-				a.current.history_hours != null ? a.current.history_hours + ' 小时样本' : null)]) : '']),
-		stage(2,'预测','每个候选：历史表现 vs 模型预测',[!rows.length ? E('p',{class:'c8o-muted'},'暂无候选小区') :
-			E('div',{class:'c8o-scroll'},E('table',{class:'c8o-table c8o-predict'},[
-				E('thead',{},E('tr',{},['小区','P(更好)','模型预测（均值 ± 标准差）','历史','可见 RSRP','断网'].map(h => E('th',{scope:'col'},[h])))),
-				E('tbody',{},rows.map(c => E('tr',{class:c.current ? 'is-current' : ''},[
-					E('td',{},[E('span',{class:'c8o-cell-label'},[t(c.label)]), c.current ? Kit.badge('当前','success') : '']),
-					E('td',{},c.p_better == null ? [t(c.current ? '—' : null)] : [E('div',{class:'c8o-meter'},[
-						E('div',{class:'c8o-bar', 'data-tone':pct(c.p_better) >= 70 ? 'success' : pct(c.p_better) >= 40 ? 'info' : 'neutral',
-							'aria-hidden':'true'}, E('i',{style:'--value:' + pct(c.p_better)})),
-						E('span',{},[pct(c.p_better) + '%'])])]),
-					E('td',{},[rangeStrip(c, now, required), E('small',{class:'c8o-num'},[c.predicted_q == null ? '—' :
-						fixed(c.predicted_q) + (c.predicted_sd != null ? ' ± ' + fixed(c.predicted_sd) : '')])]),
-					E('td',{class:'c8o-num'},[t(fixed(c.history_q)), E('small',{class:'c8o-muted'},[c.history_hours != null ? c.history_hours + ' h' : ''])]),
-					E('td',{class:'c8o-num'},[t(unit(c.visible_rsrp,' dBm'))]),
-					E('td',{class:'c8o-num'},[t(c.outages)])
-				])))
-			])),
-			E('p',{class:'c8o-legend'},[E('span',{class:'c8o-key c8o-key-band'}),'预测 ±1σ',E('span',{class:'c8o-key c8o-key-hist'}),'历史',
-				E('span',{class:'c8o-key c8o-key-now'}),'当前质量',E('span',{class:'c8o-key c8o-key-need'}),'切换门槛'])]),
-		stage(3,'门槛','切换之前必须通过的条件',[E('ul',{class:'c8o-gates'},[
-			E('li',{'data-tone':'info'},['候选需比当前好 ≥ ' + t(a.gain_required_pct).textContent + '%' +
-				(required != null ? '（预测 ≥ ' + required.toFixed(1) + ' 分）' : '')]),
-			choice.confirmations ? E('li',{'data-tone':'info'},['连续确认 ' + choice.confirmations + '（避免一次波动就切换）']) : '',
-			E('li',{'data-tone':choice.blocked ? 'warning' : 'success'},[choice.blocked ? '被拦下：' + choice.blocked : '没有拦截条件（勿扰时段、停留时间、暂停都已满足）'])])]),
-		stage(4,'结论','最终动作与原因',[E('div',{class:'c8o-verdict-box', 'data-tone':actionTone},[
-			E('div',{class:'c8o-verdict-head'},[Kit.badge(actionLabel, actionTone),
-				choice.target_label ? E('strong',{},[choice.target_label]) : '',
-				E('small',{class:'c8o-muted'},['来源：' + (sources[choice.source] || choice.source || '—')])]),
-			E('p',{},[t(choice.reason)]),
-			pol.explain ? E('small',{class:'c8o-muted'},[words(pol.source === 'cloud' ? '云端策略' + (pol.version ? ' v' + pol.version : '') : '本地策略',
-				pol.explain)]) : ''])])
-	]);
-}
-function modelView(m) {
-	if (!m) return E('div',{class:'c8o-empty'},[E('strong',{},'判断模型尚未初始化'),
-		E('p',{class:'c8o-muted'},'模型在路由器本地运行，需要先积累一段时间的样本。')]);
-	const features = (m.features || []).filter(f => f && f.name != null).slice()
-		.sort((a, b) => Math.abs(Number(b.weight)) - Math.abs(Number(a.weight)));
-	const peak = Math.max(1e-9, ...features.map(f => Math.abs(Number(f.weight)) || 0));
-	const explore = m.explore || {};
-	const used = explore.budget ? Math.min(100, Math.round(100 * (explore.today || 0) / explore.budget)) : 0;
-	return E('div',{class:'c8o-model'},[
-		E('div',{class:'c8o-model-facts'},[
-			E('p',{class:'c8o-model-kind'},[t(m.kind || m.name)]),
-			E('dl',{class:'c8o-facts'},[
-				E('div',{},[E('dt',{},'名称'), E('dd',{},[t(m.name)])]),
-				E('div',{},[E('dt',{},'训练样本'), E('dd',{},[t(m.samples)])]),
-				E('div',{},[E('dt',{},'最近更新'), E('dd',{},[t(m.updated ? C.time(m.updated) : null)])]),
-				E('div',{},[E('dt',{},'残差标准差'), E('dd',{},[t(fixed(m.residual_sd, 2))])])]),
-			E('div',{class:'c8o-explore'},[E('span',{},['今日探索 ' + (explore.today ?? 0) + ' / ' + (explore.budget ?? 0) + ' 次']),
-				E('div',{class:'c8o-bar', 'data-tone':used >= 100 ? 'warning' : 'info', role:'progressbar', 'aria-label':'今日探索预算',
-					'aria-valuemin':0, 'aria-valuemax':100, 'aria-valuenow':used}, E('i',{style:'--value:' + used}))]),
-			E('p',{class:'c8o-note'},'模型完全在路由器上运行，不联网。探索 = 偶尔试一个不确定但可能更好的小区，每天有次数上限。')]),
-		E('div',{class:'c8o-weights'},[
-			E('div',{class:'c8o-weights-axis', 'aria-hidden':'true'},[E('span',{},'← 拉低预测质量'), E('span',{},'抬高预测质量 →')]),
-			!features.length ? E('p',{class:'c8o-muted'},'暂无特征权重') :
-			E('ul',{class:'c8o-weight-list', 'aria-label':'特征权重'}, features.map(f => {
-				const w = Number(f.weight), size = Math.round(100 * Math.abs(w) / peak);
-				return E('li',{'data-sign':w < 0 ? 'neg' : 'pos'},[
-					E('span',{class:'c8o-weight-name'},[t(f.name)]),
-					E('span',{class:'c8o-weight-bar', 'aria-hidden':'true'},[E('i',{style:'--size:' + size})]),
-					E('span',{class:'c8o-num c8o-weight-value'},[Number.isFinite(w) ? (w > 0 ? '+' : '') + w.toFixed(2) : '—'])]);
-			}))])
-	]);
-}
-function exchangeView(x, open) {
-	const key = x.t + ':' + x.kind;
-	const usage = x.usage ? '输入 ' + (x.usage.input ?? 0) + ' / 输出 ' + (x.usage.output ?? 0) +
-		(x.usage.cache_read ? ' / 缓存 ' + x.usage.cache_read : '') + ' token' : null;
-	const sent = pretty(x.request) || '';
-	const leaked = IDENTIFIER.test(sent);
-	const node = E('details',{class:'c8o-exchange', 'data-key':key, 'data-ok':x.ok ? 'true' : 'false'},[
-		E('summary',{},[
-			E('time',{datetime:new Date(x.t * 1000).toISOString(), title:C.time(x.t)},[stamp(x.t)]),
-			E('span',{class:'c8o-exchange-what'},[E('strong',{},[exchangeKinds[x.kind] || x.kind || '请求']),
-				E('small',{class:'c8o-muted'},[words(x.mode === 'relay' ? '自建中转' : x.mode === 'direct' ? '直连模型' : x.mode,
-					x.trigger ? '触发：' + x.trigger : null)])]),
-			Kit.badge(x.ok ? '成功' : '失败', x.ok ? 'success' : 'danger'),
-			E('span',{class:'c8o-num c8o-muted'},[x.latency_ms != null ? x.latency_ms + ' ms' : '—']),
-			E('span',{class:'c8o-num c8o-muted c8o-exchange-usage'},[usage || ''])]),
-		E('div',{class:'c8o-exchange-body'},[
-			x.error ? E('p',{class:'c8o-exchange-error'},[x.error]) : '',
-			x.request != null ? E('p',{class:'c8o-privacy-check', 'data-tone':leaked ? 'danger' : 'success'},[
-				leaked ? '发现疑似卡号或 IMEI 的长数字，请检查发送内容。' : '已检查：发送内容中没有卡号、IMSI 或 IMEI 形式的数字。']) : '',
-			E('div',{class:'c8o-codes'},[codeBlock('发送的数据', x.request, '小区为哈希代号'),
-				codeBlock('返回的数据', x.response), codeBlock('模型原文', x.raw_text)])])]);
-	node.open = !!open;
-	return node;
-}
-/* ---------- 无线信道 ---------- */
-function span(c) {
-	const list = (c.channels || []).filter(v => v != null);
-	return list.length > 1 ? list[0] + '–' + list[list.length - 1] : '';
-}
-// Interference bars, best-first as delivered; lower is better. The current channel is outlined, the best usable one filled.
-function wifiRadioView(r, allowDfs) {
-	const band = r.band === '5g' ? '5G' : r.band === '2g' ? '2.4G' : (r.band || r.radio);
-	const rows = (r.candidates || []).slice();
-	if (r.current && !rows.some(c => c.current || c.channel === r.current.channel)) rows.push({...r.current, current:true});
-	// Unscanned DFS blocks score 0 only because nobody looked there; they are never the best pick.
-	const best = rows.find(c => c.verified !== false && (!c.dfs || allowDfs));
-	const peak = Math.max(1e-9, ...rows.map(c => Number(c.score) || 0));
-	const stat = (label, value) => E('div',{},[E('dt',{},[label]), E('dd',{},[t(value)])]);
-	return E('section',{class:'c8o-radio'},[
-		E('div',{class:'c8o-radio-head'},[
-			E('strong',{class:'c8o-radio-band'},[band]),
-			E('span',{class:'c8o-radio-channel'},['信道 ' + (r.channel ?? '—')]),
-			E('small',{class:'c8o-muted'},[words(r.width ? r.width + ' MHz' : null, r.configured === 'auto' ? '配置：自动' : r.configured ? '配置：' + r.configured : null)])]),
-		E('dl',{class:'c8o-radio-stats'},[stat('生效地区', r.reg_country), stat('客户端', r.clients), stat('邻居 AP', r.neighbors),
-			stat('上次扫描', r.last_scan ? stamp(r.last_scan) : null)]),
-		r.error ? E('p',{class:'c8o-exchange-error'},[r.error]) : '',
-		r.region_note ? E('p',{class:'c8o-exchange-error'},[r.region_note]) : '',
-		r.dfs_note && !r.region_note ? E('small',{class:'c8o-muted'},[r.dfs_note]) : '',
-		r.decision?.text ? E('p',{class:'c8o-radio-decision'},[r.decision.text]) : '',
-		!rows.length ? E('p',{class:'c8o-muted'},'等待首次扫描') :
-		E('ol',{class:'c8o-channels', 'aria-label':band + ' 候选信道干扰（越低越好）'}, rows.map(c => {
-			const tags = [c.current ? Kit.badge('当前','info') : '', c === best ? Kit.badge('最佳','success') : '', c.dfs ? Kit.badge('DFS','warning') : '', c.verified === false ? Kit.badge('未扫描','neutral') : ''];
-			return E('li',{class:[c.current ? 'is-current' : '', c === best ? 'is-best' : '', (c.dfs && !allowDfs) || c.verified === false ? 'is-blocked' : ''].join(' ').trim()},[
-				E('span',{class:'c8o-channel-label'},[E('strong',{},[String(c.channel)]), E('small',{class:'c8o-muted'},[span(c)])]),
-				E('span',{class:'c8o-channel-bar', 'aria-hidden':'true'}, E('i',{style:'--value:' + Math.round(100 * (Number(c.score) || 0) / peak)})),
-				E('span',{class:'c8o-num c8o-channel-score'},[fixed(c.score) ?? '—']),
-				E('span',{class:'c8o-channel-tags'}, tags.filter(Boolean)),
-				E('span',{class:'c8o-visually-hidden'},[words(c.aps != null ? c.aps + ' 个重叠 AP' : null, c.busy != null ? '占用 ' + c.busy + '%' : null)])]);
-		})),
-		r.last_change ? E('small',{class:'c8o-muted'},['上次切换：' + stamp(r.last_change.t) + ' · ' + r.last_change.previous + ' → ' + r.last_change.channel + (r.last_change.method === 'cac' ? '（雷达检测）' : '') + (r.last_change.result === 'reverted' ? ' · 未生效' : r.last_change.result === 'ok' ? ' · 已生效' : '')]) : '',
-		r.dfs_off_until ? E('small',{class:'c8o-muted'},['DFS 切换未生效，' + stamp(r.dfs_off_until) + ' 前不再使用 DFS']) : ''
-	]);
-}
-function tabs(label, defs) {
-	const buttons = [], panels = [];
-	const list = E('div',{class:'c8o-tabs', role:'tablist', 'aria-label':label});
-	function select(index, focus) {
-		buttons.forEach((b, i) => {
-			b.setAttribute('aria-selected', i === index ? 'true' : 'false');
-			b.tabIndex = i === index ? 0 : -1;
-			panels[i].hidden = i !== index;
-		});
-		if (focus) buttons[index].focus();
-	}
-	defs.forEach(([name, panel, badge], i) => {
-		const tabId = nextId('tab'), panelId = nextId('panel');
-		const button = E('button',{type:'button', role:'tab', id:tabId, 'aria-controls':panelId, class:'c8o-tab'},[name, badge || '']);
-		button.addEventListener('click', () => select(i));
-		button.addEventListener('keydown', event => {
-			const last = defs.length - 1;
-			const next = {ArrowRight:i === last ? 0 : i + 1, ArrowLeft:i === 0 ? last : i - 1, Home:0, End:last}[event.key];
-			if (next == null) return;
-			event.preventDefault();
-			select(next, true);
-		});
-		buttons.push(button);
-		panels.push(E('div',{role:'tabpanel', id:panelId, 'aria-labelledby':tabId, class:'c8o-tabpanel', tabindex:0}, panel));
-		list.appendChild(button);
-	});
-	select(0);
-	return [list, ...panels];
-}
-
-return view.extend({
-	handleSave: null,
-	handleSaveApply: null,
-	handleReset: null,
+return view.extend(Object.assign({
 	load() {
-		return Promise.all([rpcStatus().catch(error => ({error:error.message, settings:{}, status:{}, log:[]})),
-			rpcInsights().catch(error => ({error:error.message}))]);
+		return Promise.all([C.read('optStatus'), C.read('optInsights'), C.read('extrasStatus'), Kit.styles()]);
 	},
-	render([initial, insights]) {
-		styles();
-		const writable = !!L.hasViewPermission();
-		let s = initial.settings || {};
+	render([data, facts, extra]) {
+		let s = data.settings || {}, st = data.status || {}, log = data.log || [], day = '', dirtyWifi = false, loaded = !!data.settings, edits = 0;
+		const link = C.url('cellular/optimizer');
+		const tab = () => pages.some(([key]) => key && '#' + key === location.hash) ? location.hash.slice(1) : '';
+		const root = Kit.view(html`<div class="head"><h1>智能优化</h1>${Kit.seg('工作模式', [['off','关闭'],['suggest','只建议'],['auto','自动']], s.mode || 'off', html`data-mode`)}</div>
+			<nav class="tabs" aria-label="智能优化">${pages.map(([key, text]) => html`<a href="${link}${key ? '#' + key : ''}" data-do="tab" data-tab="${key}">${text}</a>`)}</nav>
+			<div data-page="">
+				<section class="verdict" data-verdict aria-live="polite"></section><div data-wait></div>
+				<section class="panel lanes" data-lanes><div class="sec-title"><h2 data-lanes-title></h2>${Kit.seg('统计日', [['wd','工作日'],['we','周末']], '', html`data-day`, true)}</div><div data-draw data-lanes-plot></div>
+				<div class="legend"><span>历史质量 差<span class="ramp">${[0,1,2,3,4,5,6].map(i => html`<i style="background:var(--cu-q${i})"></i>`)}</span>好</span><span><span class="sizes"><i style="width:7px;height:7px"></i></span>小块，样本还少</span>
+				<span data-today><svg width="26" height="8" aria-hidden="true"><path class="route" d="M2 4h22"/></svg>今天用过的</span><span data-next><svg width="26" height="8" aria-hidden="true"><path class="route route-next" d="M2 4h24"/></svg>接下来想换到</span></div></section>
+				<div class="two" data-two><section><div class="sec-title"><h2>换过去会不会更好</h2><small class="muted">曲线是模型预测的质量</small></div><div class="ridges" data-draw data-ridges></div><ul class="checks" data-checks></ul></section>
+				<section><div class="sec-title"><h2>最近动作</h2><a href="${link}#why" data-do="tab" data-tab="why">全部记录</a></div><ul class="log" data-brief></ul></section></div>
+				<div class="foot-actions" data-foot></div></div>
+			<div data-page="why" hidden><section class="block" data-facts></section>
+				<div class="two" style="margin-top:0;border-top:1px solid var(--cu-hairline);padding-top:28px"><section data-model></section><section><div class="sec-title"><h2>全部记录</h2></div><ul class="log" data-log></ul></section></div>
+				<section class="block" style="margin-top:28px;border-top:1px solid var(--cu-hairline)" data-cloud></section></div>
+			<div data-page="wifi" hidden><div class="wifi-bar"><label class="switch"><input type="checkbox" data-w data-wifi="enabled">检查 Wi‑Fi 信道</label><label class="switch"><input type="checkbox" data-w data-wifi="dfs">允许 DFS 信道</label>
+				<label class="switch">地区 <select class="sel" data-w data-region></select></label><button type="button" class="btn" data-w data-do="scan">立即扫描</button></div><p class="muted" style="margin-top:10px" data-wifi-mode></p>
+				<div class="bands" data-bands></div><div class="foot-actions" style="margin-top:20px;border:0;padding:0"><span class="muted" data-wifi-note></span><button type="button" class="btn quiet" style="margin-left:auto" data-w data-do="diagnose">诊断信息</button></div></div>
+			<div data-page="settings" hidden>${settingsForm()}</div>`,
+			{tab(button, event) { event.preventDefault(); history.replaceState(history.state, '', button.getAttribute('href')); show(); window.scrollTo?.({top:0}); },
+			release, resume, speed, trace, scan, diagnose, save, undo, models, test, enable() { setMode('suggest'); }});
+		const mode = $('[data-mode]', root), days = $('[data-day]', root), lanesPlot = $('[data-lanes-plot]', root), ridgePlot = $('[data-ridges]', root);
 
-		/* ---------- monitoring ---------- */
-		const stateBadge = E('div',{class:'c8o-state', 'aria-live':'polite'});
-		const updated = E('small',{class:'c8o-muted'});
-		const lockTitle = E('p',{class:'c8o-lock'});
-		const lockOwner = E('span',{class:'c8o-owner'});
-		const lockDetail = E('p',{class:'c8o-muted'});
-		const decisionText = E('p',{class:'c8o-decision-text', 'aria-live':'polite'});
-		const decisionTime = E('small',{class:'c8o-muted'});
-		const trial = E('div',{class:'c8o-trial', hidden:true});
-		const pause = E('p',{class:'c8o-pause', hidden:true});
-		const quality = gauge('链路质量');
-		const qualityWord = E('p',{class:'c8o-gauge-note'});
-		const kpis = E('div',{class:'c8o-kpis'});
-		const probeDetail = E('div',{class:'c8o-muted'});
-		const policy = E('div',{class:'c8o-policy'});
-		const candidates = E('div',{class:'c8o-candidates'});
-		const timeline = E('ol',{class:'c8o-timeline'});
-		const verdict = E('div',{class:'c8o-verdict', hidden:true});
-		const analysisPanel = E('div',{class:'c8o-analysis'});
-		const modelPanel = E('div');
-		const exchangePanel = E('div',{class:'c8o-exchanges'});
-		const exchangeCount = E('span',{class:'c8o-tab-count'},'0');
-		const insightsNote = E('small',{class:'c8o-muted', 'aria-live':'polite'});
-		const seen = {};
-		const wifiOn = E('input',{type:'checkbox'}), wifiDfs = E('input',{type:'checkbox'});
-		wifiOn.checked = !!(s.wifi_enabled ?? insights?.wifi?.enabled);
-		wifiDfs.checked = !!(s.wifi_allow_dfs ?? insights?.wifi?.allow_dfs);
-		wifiOn.disabled = wifiDfs.disabled = !writable;
-		const wifiBody = E('div',{class:'c8o-radios'});
-		let wifiData = insights?.wifi || null, wifiEnabled = wifiOn.checked, wifiDfsAllowed = wifiDfs.checked;
-		const regions = [
-			['CN','中国大陆','1–13','36–64、149–165'],
-			['HK','中国香港','1–13','36–64、100–144、149–165'],
-			['TW','中国台湾','1–13','36–64、100–144、149–165'],
-			['JP','日本','1–13','36–64、100–144'],
-			['SG','新加坡','1–13','36–64、100–144、149–165'],
-			['US','美国','1–11','36–64、100–144、149–165'],
-			['GB','英国','1–13','36–64、100–144、149–165'],
-			['DE','德国','1–13','36–64、100–140、149–165']
-		];
-		const configuredRegions = [...new Set((wifiData?.radios || []).map(r => r.country))];
-		const initialCountry = configuredRegions.length === 1 && regions.some(([code]) => code === configuredRegions[0]) ? configuredRegions[0] : '';
-		const country = select([['','选择安装地区'], ...regions.map(([code,name]) => [code,name + ' (' + code + ')'])], initialCountry);
-		country.setAttribute('aria-label','国家或地区');
-		country.disabled = !writable;
-		const channelHint = E('small',{class:'c8o-muted','aria-live':'polite'});
-		function updateChannels() {
-			const region = regions.find(row => row[0] === country.value);
-			channelHint.textContent = region ? '2.4 GHz：' + region[2] + ' · 5 GHz：' + region[3] +
-				'（常用 20 MHz 主信道；实际候选取决于带宽、驱动和 DFS）' : '选择国家或地区以查看参考信道。';
-		}
-		country.addEventListener('change',updateChannels);
-		updateChannels();
-		const countryAction = Kit.action('应用地区并重启无线', async () => {
-			if (!country.value) throw new Error('请先选择安装地区');
-			await checked(rpcCommand('wifi_country',country.value));
-			Kit.notice('已设为 ' + country.value + '，无线恢复后将重新扫描。','success');
-		},{disabled:!writable, kind:'apply', busyLabel:'设置中…', confirm:{message:'地区变更的射频将从自动信道启动，连接会短暂中断。',
-			acceptLabel:'继续', cancelLabel:'取消'}});
-		const diagBox = E('div',{class:'c8o-diag'});
-		const wifiDiag = Kit.action('诊断信息', async () => {
-			const result = await checked(rpcCommand('diagnose'));
-			const area = E('textarea',{readonly:true, rows:14, spellcheck:'false', style:'width:100%;font-family:monospace;font-size:12px'},
-				[result.text || '']);
-			const copy = Kit.action('复制', async () => {
-				area.select();
-				try { await navigator.clipboard.writeText(area.value); } catch (e) { document.execCommand('copy'); }
-				Kit.notice('已复制。','success');
-			});
-			diagBox.replaceChildren(E('small',{class:'c8o-muted'},'不含密码，MAC 已隐去'), area, E('div',{class:'c8o-actions'},[copy]));
-		},{disabled:!writable, busyLabel:'收集中…'});
-		function showWifi() {
-			const radios = wifiData?.radios || [];
-			wifiBody.replaceChildren(...(!wifiEnabled ? [E('div',{class:'c8o-empty'},[E('strong',{},'无线信道优化未启用'),
-				E('p',{class:'c8o-muted'},'启用后自动避开拥挤信道，客户端不掉线。')])] :
-				!radios.length ? [E('div',{class:'c8o-empty'},[E('strong',{},wifiData?.scanning ? '正在扫描…' : '等待首次扫描')])] :
-				[...(wifiData?.scanning ? [E('p',{class:'c8o-muted','aria-live':'polite'},
-					'正在扫描（' + stamp(wifiData.scanning) + ' 开始，约半分钟）…')] : []),
-				...radios.map(r => wifiRadioView(r, wifiDfsAllowed))]));
-		}
-
-		// Re-render a panel only when its data changed, so open exchanges and text selections survive polling.
-		function showInsights(data) {
-			if (!data || data.error) {
-				insightsNote.textContent = data?.error ? '分析数据读取失败：' + data.error : '';
-				return;
-			}
-			insightsNote.textContent = data.analysis?.t ? '分析于 ' + stamp(data.analysis.t) : '';
-			const sig = {a:JSON.stringify(data.analysis ?? null), m:JSON.stringify(data.model ?? null), x:JSON.stringify(data.exchanges ?? [])};
-			if (sig.a !== seen.a) {
-				analysisPanel.replaceChildren(analysisView(data.analysis));
-				const best = (data.analysis?.candidates || []).filter(c => !c.current && c.p_better != null)
-					.sort((a, b) => b.p_better - a.p_better)[0];
-				verdict.hidden = !best;
-				if (best) {
-					const p = pct(best.p_better);
-					verdict.setAttribute('data-tone', p >= 70 ? 'success' : p >= 40 ? 'info' : 'neutral');
-					verdict.replaceChildren(E('span',{class:'c8o-eyebrow'},'判断模型'),
-						E('p',{},['判断模型：' + best.label + ' 更好的概率 ' + p + '%']),
-						E('div',{class:'c8o-bar', 'aria-hidden':'true', 'data-tone':p >= 70 ? 'success' : p >= 40 ? 'info' : 'neutral'},
-							E('i',{style:'--value:' + p})));
-				}
-			}
-			if (sig.m !== seen.m) modelPanel.replaceChildren(modelView(data.model));
-			const w = JSON.stringify(data.wifi ?? null);
-			if (w !== seen.w) { seen.w = w; wifiData = data.wifi || null; showWifi(); }
-			if (sig.x !== seen.x) {
-				const open = new Set([...exchangePanel.querySelectorAll('details[open]')].map(d => d.dataset.key));
-				const list = data.exchanges || [];
-				exchangeCount.textContent = String(list.length);
-				exchangePanel.replaceChildren(
-					E('p',{class:'c8o-note c8o-privacy'},'小区以加盐哈希代号（形如 c:3f9a1b）发送，请求中不含 SIM 卡号、IMSI、IMEI 和短信。下面是最近 ' +
-						list.length + ' 次请求的原始内容（只保存在内存，最多 20 条）。'),
-					...(list.length ? list.map(x => exchangeView(x, open.has(x.t + ':' + x.kind))) : [E('div',{class:'c8o-empty'},[
-						E('strong',{},'还没有云端交互'),
-						E('p',{class:'c8o-muted'},'启用「模型与云端」或点“测试连接”后，每次发送和返回的数据都会记录在这里。')])]));
-			}
-			Object.assign(seen, sig);
-		}
-
-		function kpi(label, value, tone) {
-			return E('div',{class:'c8o-kpi', 'data-tone':tone || 'neutral'},[E('span',{},[label]), E('strong',{},[t(value)])]);
-		}
-		function row(label, value) { return E('div',{},[E('dt',{},[label]), E('dd',{},[t(value)])]); }
-		function show(data) {
-			if (data.error) {
-				stateBadge.replaceChildren(Kit.badge('状态读取失败','danger'));
-				updated.textContent = data.error;
-				return;
-			}
-			const st = data.status || {};
-			const k = st.kpi || {}, serving = st.serving || {}, config = st.config || {};
-			const pol = st.policy || {}, cloud = st.cloud || {};
-			stateBadge.replaceChildren(Kit.badge(st.state || '等待优化服务启动',
-				st.mode === 'auto' ? 'success' : st.mode === 'suggest' ? 'info' : 'neutral'));
-			updated.textContent = st.observed ? '更新于 ' + stamp(st.observed) : '尚未采样';
-			lockTitle.textContent = config.label || '自动选网';
-			lockOwner.textContent = owners[config.owner] ? '来自' + owners[config.owner] : '';
-			lockOwner.hidden = !owners[config.owner];
-			lockDetail.textContent = words('服务小区 ' + (serving.label || '—'), serving.tech,
-				serving.band != null ? 'Band ' + serving.band : null, serving.ca ? 'CA ' + serving.ca : null);
-			decisionText.textContent = st.decision?.text || '暂无判断，采样满一个周期后给出';
-			decisionTime.textContent = st.decision?.t > 1e9 ? stamp(st.decision.t) : '';
-
+		/* ---------- headline ---------- */
+		const plain = label => C.labelName(label);
+		const name = label => label === '自动选网' ? '自动选网' : plain(label);
+		const analysis = () => facts.analysis, choice = () => analysis()?.choice || {};
+		const wants = () => ['switch','explore','unlock'].includes(choice().action);
+		// How many hours of any cell were already seen; below this there is nothing to compare yet.
+		const learned = () => (facts.lanes?.cells || []).reduce((most, row) => Math.max(most, ['wd','we'].reduce((n, key) => n + (row[key] || []).filter(Boolean).length, 0)), 0);
+		function verdict() {
+			const current = name(st.config?.label), minutes = s.decision_minutes || 5;
+			if (data.error) return ['暂时读不到优化状态', data.error];
+			if (s.mode === 'off') return ['智能优化没有打开', '打开后先观察每个小区在不同时段的表现。选“只建议”不会改动网络，选“自动”会在更好的时候换过去，变差就退回。'];
+			if (!st.observed) return ['正在等优化服务启动', '一般几秒钟就好。'];
+			if (C.held(extra)) { const {title, note} = C.holdText(extra); return [title, note + '这段时间不判断也不切换。']; }
 			if (st.trial) {
-				const total = st.trial.phase === 'observe' ? 180 : 1080;
-				const pct = Math.min(100, Math.round(100 * (st.trial.elapsed || 0) / total));
-				trial.hidden = false;
-				trial.replaceChildren(
-					E('div',{class:'c8o-trial-head'},[Kit.badge(st.trial.phase === 'observe' ? '观察中' : '评估中','info'),
-						E('strong',{},['试运行 ' + (st.trial.target || '—')]),
-						E('small',{class:'c8o-muted'},[clockOf(st.trial.elapsed) + ' / ' + clockOf(total)])]),
-					E('div',{class:'c8o-bar', role:'progressbar', 'aria-label':'试运行进度', 'aria-valuemin':0,
-						'aria-valuemax':100, 'aria-valuenow':pct}, E('i',{style:'--value:' + pct})),
-					E('small',{class:'c8o-muted'},[words(st.trial.reason, st.trial.previous ? '变差会回退到 ' + st.trial.previous : null)]));
-			} else {
-				trial.hidden = true;
-				trial.replaceChildren();
+				const t = st.trial, to = name(t.target), from = name(t.previous);
+				if (t.phase === 'observe') return ['正在换到 ' + to, '等它恢复上网，最多 3 分钟。连不上就退回 ' + from + '。'];
+				return ['正在试用 ' + to + '，还要观察 ' + Math.max(1, Math.ceil((t.evaluate_seconds - (t.evaluated || 0)) / 60)) + ' 分钟', '已经恢复上网。掉线超过 1 分钟，或者质量没有变好，会自动退回 ' + from + '。'];
 			}
-			pause.hidden = !st.pause_until;
-			pause.textContent = st.pause_until ? '自动优化已暂停至 ' + C.time(st.pause_until) : '';
-
-			const q = k.q == null ? null : Number(k.q);
-			const word = q == null ? '' : q >= 70 ? '优' : q >= 50 ? '良' : q >= 30 ? '中' : '差';
-			quality.set(q, q == null ? null : Math.round(q) + ' 分，' + word);
-			qualityWord.textContent = q == null ? '等待足够的采样' : '本时段 ' + word + (k.n ? ' · ' + k.n + ' 个样本' : '');
-			kpis.replaceChildren(
-				kpi('SINR', unit(serving.sinr,' dB'), Kit.quality(serving.sinr,{good:13, fair:5, poor:0})),
-				kpi('RSRP', unit(serving.rsrp,' dBm'), Kit.quality(serving.rsrp,{good:-90, fair:-105, poor:-115})),
-				kpi('延迟 p95', unit(k.rtt95,' ms'), k.rtt95 == null ? null : Kit.quality(-k.rtt95,{good:-80, fair:-150, poor:-300})),
-				kpi('评分用丢包', unit(k.loss,'%'), k.loss == null ? null : Kit.quality(-k.loss,{good:-.5, fair:-2, poor:-5})),
-				kpi('今日切换', (st.switches_today ?? 0) + ' 次'),
-				kpi('掉线', unit(k.drops,' 次'), k.drops ? 'warning' : null));
-			probeDetail.replaceChildren();
-			if (k.raw_loss != null) {
-				probeDetail.append(E('p',{},'近 15 分钟 Ping 原始丢包率 ' + k.raw_loss + '%'),
-					...Object.entries(k.targets || {}).map(([ip, [sent, received]]) =>
-						E('div',{},ip + '　收到 ' + received + ' / ' + sent + ' 包')),
-					E('p',{},'同轮另外两个目标均收到全部 3 包时，单个目标的丢包只记录，不影响评分。'));
+			if (st.pause_until) return ['自动优化暂停到 ' + C.when(st.pause_until), '现在用的是 ' + current + '。暂停期间还会继续学习，不会改动网络。'];
+			if (/^(数据不足|等待数据)/.test(st.decision?.text || '') || !analysis()) return [learned() ? '链路还没稳定，先不判断' : '刚开始采样，先攒几分钟', '现在用的是 ' + current + '。每隔 ' + minutes + ' 分钟判断一次。'];
+			const c = choice(), to = name(c.target_label), next = '约 ' + C.when(st.decision.t + 60 * minutes) + ' 做下一次判断';
+			if (wants()) {
+				const why = reasonOf(c);
+				if (c.blocked) return ['想换到 ' + to + '，还要等一等', why + '不过' + c.blocked.replace('该小区', '它') + '。' + next + '。'];
+				const [got, need] = (c.confirmations || '').split('/').map(Number);
+				if (got < need) return ['正在用 ' + current + '，再确认 ' + (need - got) + ' 次就' + (s.mode === 'auto' ? '换到 ' : '建议换到 ') + to, why + next + (s.mode === 'auto' ? '，换过去先试运行，变差会自动退回。' : '。')];
+				if (s.mode === 'suggest') return ['建议换到 ' + to, why + '现在是只建议模式，不会自己换。可以改成自动，或者到网络锁定里手动换。'];
+				return ['准备换到 ' + to, why + '换过去先试运行，变差会自动退回。'];
 			}
-			const cloudLabel = cloud.enabled ? (cloud.mode === 'relay' ? '自建中转' : '直连模型') : '未启用';
-			policy.replaceChildren(
-				E('dl',{class:'c8o-facts'},[
-					row('策略来源', pol.source === 'cloud' ? '云端策略' + (pol.version ? ' v' + pol.version : '') : '本地规则'),
-					pol.source === 'cloud' && pol.expires ? row('有效至', C.time(pol.expires)) : '',
-					row('云端决策', cloudLabel),
-					row('模型', cloud.model),
-					row('今日调用', (cloud.calls_today ?? 0) + ' 次')
-				]),
-				pol.explain ? E('blockquote',{class:'c8o-explain'},[pol.explain]) : '',
-				cloud.note ? E('p',{class:'c8o-muted'},[cloud.note]) : '');
-
-			const rows = st.candidates || [];
-			candidates.replaceChildren(!rows.length ? E('div',{class:'c8o-empty'},[
-				E('strong',{},'还没有可比较的小区'),
-				E('p',{class:'c8o-muted'},'保持“只建议”模式运行一段时间，优化器会记录每个小区在各时段的表现。')]) :
-				E('div',{class:'c8o-scroll'},E('table',{class:'c8o-table'},[
-					E('thead',{},E('tr',{},['小区','本时段历史质量','样本小时','断网','当前'].map(h => E('th',{scope:'col'},[h])))),
-					E('tbody',{},rows.map(c => E('tr',{class:c.current ? 'is-current' : ''},[
-						E('td',{},[t(c.label)]),
-						E('td',{},c.q == null ? [t(null)] : [E('div',{class:'c8o-meter'},[
-							E('div',{class:'c8o-bar', 'data-tone':tone(c.q), 'aria-hidden':'true'},E('i',{style:'--value:' + c.q})),
-							E('span',{},[String(Math.round(c.q))])])]),
-						E('td',{class:'c8o-num'},[t(c.hours)]), E('td',{class:'c8o-num'},[t(c.outages)]),
-						E('td',{},[c.current ? Kit.badge('当前','success') : ''])
-					])))
-				])));
-			const log = data.log || [];
-			timeline.replaceChildren(...(log.length ? log.map(e => {
-				const [label, color] = kinds[e.kind] || [e.kind, 'neutral'];
-				return E('li',{'data-tone':color},[
-					E('time',{datetime:new Date(e.t * 1000).toISOString(), title:C.time(e.t)},[stamp(e.t)]),
-					E('div',{},[Kit.badge(label, color), E('p',{},[t(e.msg)])])]);
-			}) : [E('li',{class:'c8o-empty'},[E('p',{class:'c8o-muted'},'暂无记录：切换、回退和建议都会出现在这里')])]));
+			if (/^已(换到|回退到|恢复)/.test(st.decision.text)) return ['正在用 ' + current, C.shorten(st.decision.text) + '。' + next + '。'];
+			if (learned() < 4) return ['开始学习了，先攒够样本再比较', '候选小区在同一时段有过样本，或者总共攒够 50 个样本，才会给出建议。周末和工作日分开学。'];
+			const others = (analysis().candidates || []).filter(row => !row.current).length;
+			return ['正在用 ' + current + '，暂时没有更好的', (others ? '附近还有 ' + others + ' 个小区可以比较，都不够好到值得换。' : '附近没有别的小区可以换。') + next + '。'];
 		}
-		show(initial);
-		showWifi();
-		showInsights(insights);
-		poll.add(async () => {
-			const [status, next] = await Promise.all([rpcStatus().catch(error => ({error:error.message})),
-				rpcInsights().catch(error => ({error:error.message}))]);
-			show(status);
-			showInsights(next);
-		},10);
+		function reasonOf(c) {
+			const rows = analysis().candidates || [], to = rows.find(row => row.label === c.target_label);
+			if (c.action === 'explore') return '判断模型拿不准，想试一次看看。';
+			if (to?.expected != null) return '预计 ' + fixed(to.expected) + ' 分，现在 ' + fixed(analysis().q_now) + ' 分。';
+			return C.shorten(c.reason).replace(/。?$/, '。');
+		}
+		const stat = (label, value, unit, lead) => html`<div${lead ? html` class="lead"` : ''}><dt>${label}</dt><dd>${value}${value !== '—' && unit ? html`<small>${unit}</small>` : ''}</dd></div>`;
+		function showRun() {
+			const off = s.mode === 'off', k = st.kpi || {}, cell = st.serving || {}, [title, note] = verdict(), trial = st.trial;
+			Kit.paint($('[data-verdict]', root), html`<div><h2>${Kit.clauses(title)}</h2><p>${note}</p>${off && !data.error ? html`<p style="margin-top:18px"><button type="button" class="btn primary" data-w data-do="enable">先观察，只给建议</button></p>` : st.pause_until && !off ? html`<p style="margin-top:18px"><button type="button" class="btn" data-w data-do="resume">现在就恢复</button></p>` : ''}</div>
+				${off || !st.observed ? '' : html`<dl class="stats">${stat('链路质量', fixed(k.q), '', true)}${trial ? stat('换之前', fixed(trial.baseline)) : stat('SINR', C.minus(cell.sinr ?? null), 'dB')}${stat('延迟 p95', fixed(k.rtt95), 'ms')}${stat('丢包', k.loss == null ? '—' : String(+Number(k.loss).toFixed(1)), '%')}</dl>`}`);
+			const spent = trial?.phase === 'evaluate' ? trial.evaluated || 0 : null, whole = trial?.evaluate_seconds || 900;
+			Kit.paint($('[data-wait]', root), spent == null ? '' : html`<section class="panel waitbar">${Kit.cells(spent, 0, whole)}<p><span>已观察 ${Math.floor(spent / 60)} 分钟</span><span>满 ${Math.round(whole / 60)} 分钟就定下来</span></p></section>`);
 
-		const release = Kit.action('恢复自动选网并暂停 24 小时', async () => {
-			await checked(rpcCommand('release'));
-			Kit.notice('已提交，几秒内生效。','success');
-		},{disabled:!writable, kind:'danger', busyLabel:'正在处理…', confirm:{
-			message:'会解除当前的小区锁定并暂停自动优化 24 小时，网络可能短暂中断。', acceptLabel:'继续操作', cancelLabel:'取消'}});
-		const wifiScan = Kit.action('立即扫描', async () => {
-			await checked(rpcCommand('wifi_scan'));
-			Kit.notice('已开始扫描，约半分钟后出结果。','success');
-		},{disabled:!writable, busyLabel:'扫描中…'});
-		const wifiSave = Kit.action('保存无线设置', async () => {
-			const result = await checked(rpcWifi(wifiOn.checked, wifiDfs.checked));
-			wifiEnabled = !!(result.settings?.wifi_enabled ?? wifiOn.checked);
-			wifiDfsAllowed = !!(result.settings?.wifi_allow_dfs ?? wifiDfs.checked);
-			showWifi();
-			Kit.notice('无线设置已保存。','success');
-		},{disabled:!writable, kind:'apply', busyLabel:'保存中…'});
-		const resume = Kit.action('恢复自动优化', async () => {
-			await checked(rpcCommand('resume'));
-			Kit.notice('已恢复自动优化。','success');
-		},{disabled:!writable});
-		const speed = Kit.action('立即测速', async () => {
-			const result = await checked(rpcCommand('speedtest'));
-			Kit.notice(result.mbps != null ? '下载 ' + result.mbps + ' Mbps' : '测速已排队，结果会写入决策日志。','success');
-		},{disabled:!writable, busyLabel:'测速中…'});
+			const lanes = facts.lanes, plotted = !off && learned() > 0;
+			$('[data-lanes]', root).hidden = !plotted;
+			if (plotted) {
+				const set = day || lanes.day, today = set === lanes.day;
+				Kit.choose(days, set);
+				for (const button of $$('button', days)) button.textContent = (button.dataset.v === lanes.day ? '今天，' : '') + (button.dataset.v === 'wd' ? '工作日' : '周末');
+				$('[data-lanes-title]', root).textContent = (today ? '' : set === 'wd' ? '工作日，' : '周末，') + '每个小时哪个小区好';
+				$('[data-today]', root).hidden = !today || !lanes.route?.length;
+				$('[data-next]', root).hidden = !today || !upcoming();
+				lanesPlot.redraw?.();
+			}
+			const rivals = ridgeRows(), gates = checks();
+			$('[data-two]', root).hidden = off;
+			$('[data-two] > section', root).hidden = !rivals.length || !!trial;
+			if (rivals.length) ridgePlot.redraw?.();
+			Kit.paint($('[data-checks]', root), gates);
+			Kit.paint($('[data-brief]', root), records(log.slice(0, 4)));
+			const locked = st.config?.label && st.config.label !== '自动选网';
+			Kit.paint($('[data-foot]', root), off ? '' : html`${trial ? html`<span class="muted">试运行时先别搬动 C8，不然分不清是谁的功劳。</span>` : s.speedtest_url ? html`<button type="button" class="btn" data-w data-do="speed" data-keep="speed">立即测速</button>` : ''}
+				${!trial && learned() < 4 ? html`<span class="muted">先把 C8 放到信号好的地方，学到的结果更有用。</span><a class="btn quiet" href="${C.url('cellular/placement')}">去摆放</a>` : ''}
+				${st.pause_until && !locked ? '' : html`<button type="button" class="btn danger" data-w data-do="release" data-keep="release">${trial ? '停止试用，解除锁定并暂停 24 小时' : locked ? '解除小区锁定，并暂停 24 小时' : '暂停 24 小时'}</button>`}`);
+		}
+		// The gates run in this order and stop at the first that fails, so the ones after it are simply not known.
+		function checks() {
+			const c = choice();
+			if (!wants() || c.action === 'unlock' || st.trial) return '';
+			const [got, need] = (c.confirmations || '').split('/').map(Number), order = [['勿扰', '不在勿扰时段'], ['距上次', '距上次切换够久了'], ['次数上限', '没到切换次数上限'], ['冷却', '目标小区不在冷却'], ['流量', '当前流量不大']];
+			const failed = c.blocked ? order.findIndex(([word]) => c.blocked.includes(word)) : order.length;
+			return html`${need > 1 ? html`<li><span class="pips" aria-hidden="true">${Array.from({length:need}, (_, i) => html`<i${i < got ? html` class="on"` : ''}></i>`)}</span>已确认 ${got} 次，共需 ${need} 次</li>` : ''}
+				${order.slice(0, Math.max(0, failed)).filter((row, i) => i !== 2 && i !== 3).map(([, text]) => html`<li>${Kit.icons.check}${text}</li>`)}${c.blocked ? html`<li><b>${c.blocked}</b></li>` : ''}`;
+		}
+		// "切换到 NR 1/2：原因" reads as a title and its explanation.
+		function records(rows) {
+			if (!rows.length) return html`<li><p>还没有记录</p></li>`;
+			return rows.map(row => {
+				const text = C.shorten(row.msg), at = text.indexOf('：');
+				return html`<li${['guard','error'].includes(row.kind) ? html` class="bad"` : ''}><time datetime="${new Date(row.t * 1000).toISOString()}">${C.when(row.t).replace(/ (?=\d\d:)/, '\n')}</time><div><b>${at > 0 ? text.slice(0, at) : text}</b>${at > 0 ? html`<p>${text.slice(at + 1)}</p>` : ''}</div></li>`;
+			});
+		}
+
+		/* ---------- lanes: rows are cells, columns the 24 hours ---------- */
+		const upcoming = () => !st.trial && !st.pause_until && wants() ? choice().target_label : null;
+		function laneSub(row, small) {
+			const cell = C.parseLabel(row.label);
+			if (row.label === st.trial?.target) return '正在试用';
+			if (row.current) return '正在用' + (row.rsrp != null && !small ? '，' + C.minus(row.rsrp) + ' dBm' : '');
+			if (!cell) return '由模组决定';
+			return C.rat(cell.technology) + (small ? '' : row.rsrp != null ? '，' + C.minus(row.rsrp) + ' dBm' : '，现在收不到');
+		}
+		function drawLanes(W) {
+			const lanes = facts.lanes;
+			if (!lanes) return '';
+			const set = day || lanes.day, today = set === lanes.day, rows = lanes.cells, now = lanes.now, small = W < 640;
+			const L = small ? 78 : 142, R = small ? 0 : 58, top = 34, H = small ? 34 : 46, cw = (W - L - R) / 24, x = h => L + h * cw, y = i => top + (i + .5) * H;
+			const at = label => rows.findIndex(row => row.label === label), events = [];
+			const route = today ? (lanes.route || []).map(([t, label]) => [t, label == null ? -1 : at(label)]) : [];
+			if (!small) for (let i = 1; i < route.length; i++) {
+				if (route[i][1] < 0 || route[i - 1][1] < 0) continue;
+				const back = route[i + 1], brief = back && back[1] === route[i - 1][1] && back[0] - route[i][0] < .6;
+				const text = C.hm(new Date(2000, 0, 1, 0, Math.round(route[i][0] * 60))) + (brief ? ' 试了 ' + Math.max(1, Math.round((back[0] - route[i][0]) * 60)) + ' 分钟后退回' : ' 换');
+				events.push([x(route[i][0]), text, brief ? 74 : 30]);
+				if (brief) i++;
+			}
+			const notes = events.length ? 26 : 0, height = top + rows.length * H + 6 + notes;
+			const hours = [0,3,6,9,12,15,18,21].filter(h => !today || Math.abs(h + .5 - now) > (small ? 3.4 : 1.4));
+			const tile = (cell, h, i) => {
+				const cx = x(h) + cw / 2, k = !cell ? 0 : cell[1] >= 2 ? 1 : .5;
+				if (!k) return html`<circle cx="${cx.toFixed(1)}" cy="${y(i)}" r="1.6" fill="var(--cu-up)" opacity=".45"/>`;
+				const w = (cw - 2) * (small && k < 1 ? .62 : k), t = Math.min(H - 10, cw * 1.6) * (small && k < 1 ? .5 : k);
+				return html`<rect class="tile" x="${(cx - w / 2).toFixed(1)}" y="${(y(i) - t / 2).toFixed(1)}" width="${w.toFixed(1)}" height="${t.toFixed(1)}" rx="${small ? 2.5 : 4}" fill="${Kit.quality(cell[0])}"/>`;
+			};
+			// Split the route where the optimizer was off, and round its corners.
+			const runs = [];
+			route.forEach(([t, row], i) => {
+				if (row < 0) return;
+				const end = route[i + 1]?.[0] ?? now, joined = i && route[i - 1][1] >= 0;
+				if (!joined) runs.push([]);
+				const run = runs[runs.length - 1], left = joined ? Math.max(x(t), run[run.length - 1][0]) : x(t);
+				if (joined) run[run.length - 1][0] = left;
+				// A trial lasts minutes; keep it wide enough to be seen going there and back.
+				run.push([left, y(row)], [Math.max(x(end), left + (i + 1 < route.length ? small ? 9 : 5 : 0)), y(row)]);
+			});
+			const line = pts => pts.map((p, i) => {
+				if (!i) return 'M' + p[0].toFixed(1) + ' ' + p[1].toFixed(1);
+				const a = pts[i - 1], n = pts[i + 1];
+				if (!n) return 'L' + p[0].toFixed(1) + ' ' + p[1].toFixed(1);
+				const r = Math.min(7, Math.hypot(p[0] - a[0], p[1] - a[1]) / 2, Math.hypot(n[0] - p[0], n[1] - p[1]) / 2);
+				const to = v => { const d = Math.hypot(v[0] - p[0], v[1] - p[1]) || 1; return [p[0] + (v[0] - p[0]) * r / d, p[1] + (v[1] - p[1]) * r / d].map(k => k.toFixed(1)).join(' '); };
+				return 'L' + to(a) + 'Q' + p.map(k => k.toFixed(1)).join(' ') + ' ' + to(n);
+			}).join('');
+			const here = rows.findIndex(row => row.current), goal = today && upcoming() ? at(upcoming()) : -1, turn = Math.min(23.8, now + (small ? .9 : .5));
+			const next = goal >= 0 && here >= 0 && goal !== here ? line([[x(now), y(here)], [x(turn), y(here)], [x(turn), y(goal)], [x(24) - 3, y(goal)]]) : '';
+			let last = -Infinity;
+			const labels = events.map(([cx, text, half]) => {
+				const mid = Kit.clamp(cx, half, W - half);
+				if (mid - half < last + 8) return html`<path class="note-tick" d="M${cx} ${height - 24}v5"/>`;
+				last = mid + half;
+				return html`<path class="note-tick" d="M${cx} ${height - 24}v5"/><text class="axis" x="${mid}" y="${height - 5}" text-anchor="middle">${text}</text>`;
+			});
+			const flag = Kit.clamp(x(now), 24, W - 24);
+			return Kit.svg(W, height, html`${hours.map(h => html`<text class="axis" x="${x(h) + cw / 2}" y="17" text-anchor="middle">${h}${small ? '' : ':00'}</text>`)}${R ? html`<text class="axis" x="${W}" y="17" text-anchor="end">本时段</text>` : ''}
+				${rows.map((row, i) => html`<text class="lane-name" x="0" y="${y(i) - (small ? 1 : 3)}">${name(row.label)}</text><text class="lane-sub" x="0" y="${y(i) + 14}">${laneSub(row, small)}</text>${R ? html`<text class="lane-q" x="${W}" y="${y(i) + 5}">${row[set][Math.floor(now)]?.[0] ?? '—'}</text>` : ''}${row[set].map((cell, h) => tile(cell, h, i))}`)}
+				${next ? html`<path class="route-halo" d="${next}"/><path class="route route-next" d="${next}"/>` : ''}${runs.map(run => html`<path class="route-halo" d="${line(run)}"/><path class="route" d="${line(run)}"/>`)}${labels}
+				${today ? html`<line class="needle" x1="${x(now)}" x2="${x(now)}" y1="22" y2="${height - 6 - notes}"/><rect class="needle-flag" x="${flag - 24}" y="2" width="48" height="21" rx="6"/><text class="needle-flag-text" x="${flag}" y="17">${C.hm(new Date(2000, 0, 1, 0, Math.floor(now * 60)))}</text>${here >= 0 ? html`<circle class="needle-dot" cx="${x(now)}" cy="${y(here)}" r="7.5"/>` : ''}` : ''}`,
+				rows.length + ' 个选项在' + (set === 'wd' ? '工作日' : '周末') + '各时段的历史质量' + (today && here >= 0 ? '，现在用的是 ' + name(rows[here].label) : ''));
+		}
+		lanesPlot.addEventListener('pointermove', event => {
+			const lanes = facts.lanes, box = lanesPlot.getBoundingClientRect(), small = box.width < 640, L = small ? 78 : 142;
+			const h = Math.floor((event.clientX - box.left - L) / ((box.width - L - (small ? 0 : 58)) / 24)), row = lanes?.cells[Math.floor((event.clientY - box.top - 34) / (small ? 34 : 46))];
+			if (!row || h < 0 || h > 23) return Kit.tip();
+			const cell = row[day || lanes.day][h];
+			Kit.tip(event, html`<b>${name(row.label)}</b>${row.label === '自动选网' ? '' : html`${row.label}<br>`}${h}:00–${h + 1}:00，${cell ? '平均 ' + cell[0] + ' 分，见过 ' + (cell[1] < 1 ? '不到 1' : Math.round(cell[1])) + ' 小时' : '还没有样本'}`);
+		});
+		lanesPlot.addEventListener('pointerleave', () => Kit.tip());
+		days.addEventListener('choose', event => { day = event.detail.value === facts.lanes?.day ? '' : event.detail.value; showRun(); });
+
+		/* ---------- ridges: the area past the gate is the confidence ---------- */
+		function ridgeRows() {
+			return (analysis()?.candidates || []).filter(row => !row.current && row.p_better != null && row.expected != null).sort((a, b) => b.p_better - a.p_better).slice(0, 4);
+		}
+		function drawRidges(W) {
+			const a = analysis(), list = ridgeRows();
+			if (!list.length || a.gate == null) return '';
+			const small = W < 520, L = small ? 114 : 136, R = 72, H = 62, top = 30, hi = Math.max(100, a.gate + 4), lo = Math.max(0, Math.min(20, Math.floor(a.q_now / 10) * 10 - 10));
+			const x = v => L + Kit.clamp((v - lo) / (hi - lo), 0, 1) * (W - L - R), base = i => top + (i + 1) * H - 10, bottom = base(list.length - 1), gate = x(a.gate), now = x(a.q_now);
+			const curve = (row, i) => {
+				const sd = Math.max(1, row.spread), high = 40 * Math.min(1, 7 / sd), up = v => base(i) - high * Math.exp(-.5 * ((v - row.expected) / sd) ** 2);
+				const area = (from, to) => { let d = 'M' + x(from).toFixed(1) + ' ' + base(i); for (let v = from; v < to; v += .5) d += 'L' + x(v).toFixed(1) + ' ' + up(v).toFixed(1); return d + 'L' + x(to).toFixed(1) + ' ' + up(to).toFixed(1) + 'V' + base(i) + 'Z'; };
+				const p = Math.round(100 * row.p_better), seen = row.history_q != null ? '，历史 ' + fixed(row.history_q) : '';
+				return html`<line class="ridge-line" x1="${L}" x2="${W - R}" y1="${base(i)}" y2="${base(i)}"/><path d="${area(lo, Math.min(hi, a.gate))}" fill="var(--cu-q1)"/><path d="${area(Math.min(hi, a.gate), hi)}" fill="var(--cu-q5)"/>
+					<text class="lane-name" x="0" y="${base(i) - 18}">${name(row.label)}</text><text class="lane-sub" x="0" y="${base(i) - 1}">预测 ${fixed(row.expected)} 分${small ? '' : seen}</text><text class="pct${p < 50 ? ' weak' : ''}" x="${W}" y="${base(i) - 3}">${p}%</text>`;
+			};
+			return Kit.svg(W, bottom + 24, html`${list.map(curve)}<line class="gate-line" x1="${gate}" x2="${gate}" y1="22" y2="${bottom}"/><text class="gate-label" x="${gate + 6}" y="16">门槛 ${fixed(a.gate)}</text>
+				<line class="needle" x1="${now}" x2="${now}" y1="22" y2="${bottom}"/><text class="now-label" x="${now + 2}" y="16" text-anchor="end">现在 ${fixed(a.q_now)}</text>${gate + 66 < W - 76 ? html`<text class="axis" x="${W}" y="16" text-anchor="end">更好的把握</text>` : ''}
+				${[0,20,40,60,80,100].filter(v => v >= lo).map(v => html`<text class="axis" x="${x(v)}" y="${bottom + 19}" text-anchor="middle">${v}</text>`)}`, list.map(row => name(row.label) + ' 有 ' + Math.round(100 * row.p_better) + '% 的把握超过 ' + fixed(a.gate) + ' 分门槛').join('，'));
+		}
+
+		/* ---------- reasoning ---------- */
+		function showWhy() {
+			const a = analysis(), k = {...(a?.kpi || {}), ...(st.kpi || {})}, m = facts.model || {}, explore = m.explore || {};
+			const fact = (label, value, unit) => html`<div><dt>${label}</dt><dd>${value ?? '—'} <small>${value == null ? '' : unit}</small></dd></div>`;
+			const targets = Object.entries(k.targets || {}), rows = a?.candidates || [];
+			Kit.paint($('[data-facts]', root), html`<div class="sec-title"><h2>最近 15 分钟的测量</h2><small class="muted">${k.n ? k.n + ' 个样本' : ''}</small></div>
+				<dl class="facts">${fact('链路质量', k.q == null ? null : fixed(k.q), '')}${fact('延迟 p50', k.rtt50 == null ? null : fixed(k.rtt50), 'ms')}${fact('延迟 p95', k.rtt95 == null ? null : fixed(k.rtt95), 'ms')}${fact('丢包', k.loss, '%')}${fact('掉线', k.drops, '次')}${fact('下载', k.dl, 'Mbps')}${fact('RSRP', k.rsrp == null ? null : C.minus(k.rsrp), 'dBm')}${fact('SINR', k.sinr == null ? null : C.minus(k.sinr), 'dB')}</dl>
+				${targets.length ? html`<details class="more" data-keep="ping" style="margin-top:14px"><summary>Ping 明细</summary>${Kit.facts([['原始丢包', k.raw_loss + '%'], ...targets.map(([ip, [sent, got]]) => [ip, '收到 ' + got + ' / ' + sent + ' 包'])])}<p class="muted" style="margin-top:8px;font-size:13px">只有一个目标丢包、其他都正常时，算那个目标的问题，不影响评分。</p></details>` : ''}
+				${rows.length ? html`<details class="more" data-keep="cells" style="margin-top:14px"><summary>每个候选的数字</summary><table class="daytable"><thead><tr><th>小区</th><th>模型预测</th><th>本时段历史</th><th>断网</th></tr></thead><tbody>${rows.map(row => html`<tr><td>${name(row.label)}${row.current ? '，正在用' : ''}</td><td>${fixed(row.predicted_q)} ± ${fixed(row.predicted_sd)}</td><td>${row.history_q == null ? '—' : fixed(row.history_q) + ' 分，' + row.history_hours + ' 小时'}</td><td>${row.outages ?? '—'}</td></tr>`)}</tbody></table></details>` : ''}`);
+
+			const both = (features, name) => features.filter(f => f.name.startsWith(name)).reduce((n, f) => Math.hypot(n, f.weight), 0);
+			const raw = m.features || [], features = raw.filter(f => f.name !== '偏置' && !f.name.startsWith('时段')).map(f => [f.name, f.weight]);
+			if (raw.some(f => f.name.startsWith('时段'))) features.push(['时段', both(raw, '时段'), true]);
+			features.sort((x, y) => Math.abs(y[1]) - Math.abs(x[1]));
+			const peak = Math.max(1e-6, ...features.map(([, w]) => Math.abs(w)));
+			Kit.paint($('[data-model]', root), html`<div class="sec-title"><h2>模型看重什么</h2><small class="muted">${m.samples ?? 0} 个样本</small></div>
+				${m.samples ? html`<ul class="weights">${features.map(([label, w, either]) => { const size = Math.abs(w) / peak * 48; return html`<li><span>${label}</span><div class="bar"><i style="${either ? `left:${50 - size}%;width:${2 * size}%;background:var(--cu-q2)` : `width:${size}%;` + (w > 0 ? 'left:50%;background:var(--cu-q5)' : 'right:50%;background:var(--cu-up)')}"></i></div><output>${either ? '±' : w > 0 ? '+' : w < 0 ? '−' : ''}${Math.abs(w).toFixed(2)}</output></li>`; })}</ul>
+				<p class="muted" style="margin-top:14px;font-size:13px">向右抬高预测分，向左拉低，时段两边都可能。模型只在路由器上运行，${explore.today ? '今天的 ' + explore.budget + ' 次探索已经用完' : '每天最多主动试 ' + (explore.budget || 1) + ' 次没把握的小区'}。</p>` : html`<p class="muted" style="margin-top:12px">还没有样本。开始学习后，这里会显示每个因素的影响。</p>`}`);
+			Kit.paint($('[data-log]', root), records(log));
+
+			const list = facts.exchanges || [], policy = st.policy || {}, cloud = st.cloud || {};
+			Kit.paint($('[data-cloud]', root), html`<div class="sec-title"><h2>和云端的往来</h2><small class="muted">只发送小区代号和统计数字</small></div>
+				<p class="muted" style="margin-top:8px">${s.cloud_enabled ? [policy.source === 'cloud' ? '正在用云端策略，到 ' + C.when(policy.expires) + (policy.explain ? '：' + policy.explain : '') : '正在用本地规则', cloud.note, '最近一天调用 ' + (cloud.calls_today || 0) + ' 次'].filter(Boolean).join('。') + '。' : html`云端决策没有打开，全部用本地规则。<a href="${link}#settings" data-do="tab" data-tab="settings">去设置</a>`}</p>
+				${list.length ? html`<table class="ex"><thead><tr><th>时间</th><th>内容</th><th>结果</th><th>用量</th><th class="r"><span class="sr">操作</span></th></tr></thead><tbody>${list.map(x => html`<tr><td class="muted">${C.when(x.t)}</td><td><b>${exchanges[x.kind] || x.kind}</b><br><span class="muted">${triggers[x.trigger] || x.trigger || ''}</span></td>
+					<td${x.ok ? '' : html` style="color:var(--cu-danger)"`}>${x.ok ? '成功' + (x.latency_ms != null ? '，' + (x.latency_ms / 1000).toFixed(1) + ' 秒' : '') : '失败，' + (x.error || '没有说明原因')}</td><td class="muted">${x.usage ? '输入 ' + (x.usage.input ?? 0) + '，输出 ' + (x.usage.output ?? 0) : '—'}</td><td class="r"><button type="button" class="btn quiet" data-do="trace" data-key="${x.t}/${x.kind}" data-keep="x${x.t}${x.kind}">看原文</button></td></tr>`)}</tbody></table>` : ''}`);
+		}
+		function trace(button) {
+			const x = (facts.exchanges || []).find(row => row.t + '/' + row.kind === button.dataset.key);
+			if (!x) return;
+			const leaked = x.request != null && IDENTIFIER.test(pretty(x.request)), parts = [['发送的数据', x.request], ['返回的数据', x.response], ['模型原文', x.raw_text]].filter(([, value]) => value != null);
+			Kit.sheet({title:(exchanges[x.kind] || '请求') + '，' + C.when(x.t), ok:'好了', cancel:'', readonly:true,
+				body:html`${x.error ? html`<p style="color:var(--cu-danger)">${x.error}</p>` : ''}${x.request != null ? html`<p${leaked ? html` style="color:var(--cu-danger)"` : ''}>${leaked ? '发现疑似卡号或 IMEI 的长数字，检查一下发送内容。' : '检查过，发送内容里没有卡号、IMSI 或 IMEI 形式的数字。小区用的是代号。'}</p>` : ''}
+				${parts.map(([title, value], i) => html`<div class="field raw"><span>${title} <button type="button" class="btn quiet" data-copy="${i}">复制</button></span><pre tabindex="0">${pretty(value)}</pre></div>`)}`,
+				mount(node) { for (const b of $$('[data-copy]', node)) b.onclick = () => Kit.run(b, async () => { await Kit.copy(pretty(parts[b.dataset.copy][1])); b.textContent = '已复制'; }); }});
+		}
+
+		/* ---------- Wi-Fi: the lower the hump, the quieter the channel ---------- */
+		const wifi = () => facts.wifi || {};
+		function wifiRows(r) {
+			const rows = (r.candidates || []).slice(), here = r.current;
+			if (here && !rows.some(row => row.channel === here.channel)) rows.push(here);
+			const usable = rows.filter(row => !row.current && row.verified !== false && (!row.dfs || wifi().allow_dfs)), best = usable.reduce((a, b) => !a || b.score < a.score ? b : a, null);
+			return {here, best:best && here && best.score < here.score ? best : null, rows:rows.sort((a, b) => a.channel - b.channel)};
+		}
+		function wifiTitle(r) {
+			const band = r.band === '2g' ? '2.4\u00a0GHz ' : '5\u00a0GHz ', text = r.decision?.text || '', {here, best} = wifiRows(r), to = /(?:倾向信道|DFS 信道|信道 \d+ 干扰分.*信道) (\d+)/.exec(text)?.[1];
+			if (r.error) return band + '没有扫描成功';
+			if (/保持信道/.test(text) || !to || !here) return band + (here ? '信道\u00a0' + here.channel + ' 够用，不用换' : '还没有结果');
+			const goal = r.candidates.find(row => row.channel === Number(to)) || best, less = goal && here.score > 0 ? '，干扰少 ' + Math.round(100 * (1 - goal.score / here.score)) + '%' : '';
+			const later = /距上次调整不足/.test(text) ? '，满 6 小时后再换' : /今日已调整/.test(text) ? '，明天再换' : /更干净/.test(text) ? '，没有设备连着时再换' : '';
+			return later ? band + '信道\u00a0' + to + ' 更空' + later : band + (/^已切换|^正在切换/.test(text) ? '已换到信道\u00a0' : '建议换到信道\u00a0') + to + less;
+		}
+		function wifiNote(r) {
+			const text = r.decision?.text || '', last = r.last_change;
+			return [r.error, r.region_note, r.region_note ? '' : r.dfs_note, /DFS 信道 \d+ 更干净/.test(text) ? '换到 DFS 信道要做雷达检测，会断线约 1 分钟' : '', /失败/.test(text) ? text : '',
+				last ? '上次 ' + C.when(last.t) + ' 从 ' + last.previous + ' 换到 ' + last.channel + (last.result === 'reverted' ? '，没有生效' : '') : '', r.dfs_off_until ? 'DFS 切换没成功，' + C.when(r.dfs_off_until) + ' 前不再用' : ''].filter(Boolean).join('。');
+		}
+		function showWifi() {
+			const w = wifi(), list = w.radios || [], enabled = $('[data-wifi="enabled"]', root), dfs = $('[data-wifi="dfs"]', root), region = $('[data-region]', root);
+			if (!dirtyWifi) { enabled.checked = !!(s.wifi_enabled ?? w.enabled); dfs.checked = !!(s.wifi_allow_dfs ?? w.allow_dfs); }
+			const codes = [...new Set(list.map(r => r.country).filter(Boolean))], code = codes.length === 1 ? codes[0] : '';
+			if (Kit.paint(region, Kit.options([...(code && regions.some(([c]) => c === code) ? [] : [[code, code || '没有设置']]), ...regions], code))) region.dataset.saved = code;
+			$('[data-do="scan"]', root).disabled = !Kit.writable() || !enabled.checked || !!w.scanning;
+			$('[data-do="scan"]', root).textContent = w.scanning ? '扫描中…' : '立即扫描';
+			const box = $('[data-bands]', root), shown = enabled.checked ? list : [];
+			box.classList.toggle('cu-gone', false);
+			Kit.paint(box, shown.length ? shown.map(r => html`<section class="panel band"><div class="band-head"><h2>${wifiTitle(r)}</h2><span class="muted">${['现在信道 ' + (r.channel ?? '—') + (r.width && r.band !== '2g' ? '，' + r.width + ' MHz' : ''), r.clients != null ? r.clients + ' 台设备' : '', r.neighbors != null ? r.neighbors + ' 个邻居' : ''].filter(Boolean).join(' · ')}</span></div><div data-draw data-radio="${r.radio}" data-scan="${r.last_scan}"></div>${wifiNote(r) ? html`<p class="muted" style="margin-top:8px;font-size:13px">${wifiNote(r)}</p>` : ''}</section>`) :
+				html`<section class="say">${Kit.say(!enabled.checked ? '没有打开，Wi‑Fi 信道保持不变' : w.scanning ? '正在扫描附近的 Wi‑Fi' : '还没有扫描过', !enabled.checked ? '打开后每 30 分钟看一次附近的 Wi‑Fi。自动模式下，有明显更空的信道会自己换，设备不掉线；其他模式只给建议。' : '大约半分钟出结果。')}</section>`);
+			for (const plot of $$('[data-radio]', box)) if (!plot.redraw) Kit.chart(plot, W => drawWifi(W, (wifi().radios || []).find(r => r.radio === plot.dataset.radio))); else plot.redraw();
+			const scanned = Math.max(0, ...shown.map(r => r.last_scan || 0));
+			$('[data-wifi-note]', root).textContent = scanned ? '干扰分越低越空。' + C.when(scanned) + ' 扫描，每 30 分钟一次。每个频段 6 小时最多换一次。' : '';
+			Kit.paint($('[data-wifi-mode]', root), !enabled.checked ? '' : s.mode === 'auto' ? '有明显更空的信道会自己换。' : html`现在只给建议，不会自己换。上面改成“自动”后会自己换，蜂窝也会一起自动换小区；只想换 Wi‑Fi，去<a href="${C.url('network/wireless')}">无线设置</a>手动改。`);
+		}
+		function drawWifi(W, r) {
+			if (!r) return '';
+			const {rows, best} = wifiRows(r), five = r.band !== '2g', H = 158, base = 132, top = Math.max(1, ...rows.map(row => row.score));
+			if (!rows.length) return '';
+			let lo = -1.2, hi = 13.2;
+			const slots = rows.map(row => ({...row, from:row.channel - 2, to:row.channel + 2}));
+			if (five) {
+				// Channel blocks in order, with a gap where the spectrum has one.
+				let edge = 0, before = null;
+				for (const slot of slots) {
+					const list = slot.channels || [slot.channel];
+					if (before != null && list[0] - before > 4) edge += .3;
+					slot.from = edge;
+					slot.to = edge += 1;
+					before = list[list.length - 1];
+				}
+				lo = 0;
+				hi = edge;
+			}
+			const x = v => (v - lo) / (hi - lo) * W, tight = slots.length && x(slots[0].to) - x(slots[0].from) < 74;
+			return Kit.svg(W, H, html`<line x1="0" x2="${W}" y1="${base}" y2="${base}" stroke="var(--cu-hairline)"/>${five ? '' : Array.from({length:13}, (_, i) => html`<text class="axis" x="${x(i + 1)}" y="${base + 20}" text-anchor="middle">${i + 1}</text>`)}
+				${slots.map(b => {
+					const h = 10 + b.score / top * 78, l = x(b.from) + 2, right = x(b.to) - 2, k = (right - l) / 7, mid = (l + right) / 2, pick = best && b.channel === best.channel, unseen = b.verified === false, list = b.channels || [b.channel];
+					const word = b.current ? '现在' : pick ? '建议' : b.dfs ? 'DFS' : '', value = unseen ? '没扫到' : b.score.toFixed(1), strong = b.current || pick;
+					return html`<path d="M${l} ${base}C${l + k * .7} ${base} ${l + k * .3} ${base - h} ${l + k} ${base - h}H${right - k}C${right - k * .3} ${base - h} ${right - k * .7} ${base} ${right} ${base}Z" fill="${pick ? 'var(--cu-q5)' : b.current ? 'var(--cu-q3)' : 'var(--cu-q1)'}"${b.dfs && !strong ? html` opacity=".55"` : ''}/>
+						<text x="${mid}" y="${base - h - 11}" text-anchor="middle" fill="var(--cu-text)" font-size="${tight ? 12 : 13.5}" font-weight="${strong ? 650 : 400}">${tight ? '' : word ? word + ' ' : ''}${value}</text>${tight && word ? html`<text class="axis" x="${mid}" y="${base - h - 26}" text-anchor="middle">${word}</text>` : ''}
+						${five ? html`<text class="axis" x="${mid}" y="${base + 20}" text-anchor="middle">${list.length > 1 && !tight ? list[0] + '–' + list[list.length - 1] : list[0]}</text>` : ''}${b.current ? html`<line class="needle" x1="${mid}" x2="${mid}" y1="${base - h - 4}" y2="${base + 5}" stroke-width="3"/>` : ''}`;
+				})}`, (five ? '5 GHz' : '2.4 GHz') + ' 各信道的干扰分，' + rows.map(row => '信道 ' + row.channel + ' ' + row.score).join('，'));
+		}
+		for (const node of $$('[data-wifi]', root)) node.addEventListener('change', () => {
+			dirtyWifi = true;
+			Kit.run(node, async () => {
+				if (!loaded) throw new Error(C.unread);
+				edits++;
+				const reply = await C.call('saveWifi', $('[data-wifi="enabled"]', root).checked, $('[data-wifi="dfs"]', root).checked);
+				s = {...s, ...reply.settings};
+				facts.wifi = {...wifi(), enabled:s.wifi_enabled, allow_dfs:s.wifi_allow_dfs};
+				Kit.toast('已保存');
+			}).finally(() => { edits++; dirtyWifi = false; showWifi(); });
+		});
+		$('[data-region]', root).addEventListener('change', event => {
+			const node = event.target, code = node.value, label = regions.find(([c]) => c === code)?.[1];
+			if (!label) return;
+			Kit.ask('把无线地区改成' + label + '？', '无线会重启，信道改回自动，连着的设备会断开几秒。地区要和实际所在地一致。', '改地区', false, async () => {
+				await C.call('optCommand', 'wifi_country', code);
+				node.dataset.saved = code;
+				Kit.toast('已改成' + label + '，无线恢复后重新扫描');
+			}).then(done => { if (!done) node.value = node.dataset.saved || ''; });
+		});
+		async function scan() {
+			await C.call('optCommand', 'wifi_scan', '');
+			facts.wifi = {...wifi(), scanning:Math.floor(Date.now() / 1000)};
+			Kit.toast('开始扫描，约半分钟出结果');
+			window.setTimeout(showWifi);
+		}
+		async function diagnose() {
+			const {text} = await C.call('optCommand', 'diagnose', '');
+			Kit.sheet({title:'诊断信息', ok:'复制', cancel:'关闭', readonly:true, body:html`<p>不含密码，MAC 地址已隐去。</p><div class="field raw"><pre tabindex="0">${text || '没有内容'}</pre></div>`,
+				async onOk() { await Kit.copy(text || ''); Kit.toast('已复制'); }});
+		}
 
 		/* ---------- settings ---------- */
-		const mode = segmented('工作模式','c8o-mode', modes, s.mode || 'off');
-		const decision = numberInput(s.decision_minutes ?? 5, 1, 30);
-		const dwell = numberInput(s.min_dwell_minutes ?? 45, 10, 720);
-		const gain = numberInput(s.gain_percent ?? 15, 5, 100);
-		const quiet = textInput(s.quiet_hours,{placeholder:'例如 23-07', pattern:'([01][0-9]|2[0-3])-([01][0-9]|2[0-4])'});
-		const speedUrl = textInput(s.speedtest_url,{type:'url', placeholder:'https://…/100MB.bin'});
-		const speedMb = numberInput(s.speedtest_daily_mb ?? 300, 0, 2048);
-
-		const cloud = checkbox(s.cloud_enabled);
-		const cloudMode = segmented('接入方式','c8o-cloud-mode', cloudModes,
-			['direct','relay'].includes(s.cloud_mode) ? s.cloud_mode : s.cloud_url ? 'relay' : 'direct');
-		const savedProtocol = protocols.some(([v]) => v === s.provider_protocol) ? s.provider_protocol : 'openai_chat_completions';
-		const preset = select([['','请选择提供商'], ...presets.map(([v, l]) => [v, l])], '');
-		const protocol = select(protocols, savedProtocol);
-		const baseUrl = textInput(s.provider_base_url,{type:'url', placeholder:'https://…/v1'});
-		const apiKey = E('input',{type:'password', class:'cbi-input-text', autocomplete:'new-password', spellcheck:'false'});
-		const clearKey = checkbox(false);
-		const model = textInput(s.provider_model,{placeholder:'先获取模型列表，或直接输入模型名称', autocomplete:'off'});
-		const picker = E('select',{class:'cbi-input-select'});
-		const pickerNote = E('small',{class:'c8o-hint', 'aria-live':'polite'});
-		const jsonMode = select(jsonModes, jsonModes.some(([v]) => v === s.provider_json_mode) ? s.provider_json_mode : 'prompt');
-		const effort = select(efforts, efforts.some(([v]) => v === s.provider_effort) ? s.provider_effort : '');
-		const cloudUrl = textInput(s.cloud_url,{type:'url', placeholder:'https://relay.example.com/decide'});
-		const token = E('input',{type:'password', class:'cbi-input-text', autocomplete:'new-password'});
-		const clearToken = checkbox(false);
-		const testResult = E('div',{class:'c8o-result', role:'status', 'aria-live':'polite', hidden:true});
-		const summary = E('p',{class:'c8o-provider', 'aria-live':'polite'});
-
-		const controls = [...mode.inputs, decision, dwell, gain, quiet, speedUrl, speedMb, cloud, ...cloudMode.inputs,
-			preset, protocol, baseUrl, apiKey, clearKey, model, picker, jsonMode, effort, cloudUrl, token, clearToken];
-		for (const control of controls) control.disabled = !writable;
-
-		function detectPreset() {
-			const url = normalUrl(baseUrl.value);
-			const hit = presets.find(([v,,, u]) => u && normalUrl(u) === url);
-			preset.value = hit ? hit[0] : url ? 'custom' : '';
+		function settingsForm() {
+			const unit = (name, suffix, width) => html`<span class="with-unit"><input data-w data-f="${name}" inputmode="numeric"${width ? html` style="width:${width}px"` : ''}>${suffix}</span>`;
+			return html`<section class="set"><div><h2>切换节奏</h2></div><div class="fields">${Kit.field('每隔多久判断', unit('decision', '分钟'))}${Kit.field('换过之后至少停留', unit('dwell', '分钟'))}${Kit.field('要好多少才换', unit('gain', '%'))}
+				<div class="field"><span>勿扰时段（选填）</span><span class="with-unit"><input data-w data-f="quiet0" inputmode="numeric" placeholder="23" maxlength="2" aria-label="勿扰开始，几点">到<input data-w data-f="quiet1" inputmode="numeric" placeholder="07" maxlength="2" aria-label="勿扰结束，几点">点</span><small>这段时间不主动切换</small></div></div></section>
+				<section class="set"><div><h2>主动测速</h2><p>空闲时下载一小段，单次最多 3 秒。会消耗流量。</p></div><div class="fields">${Kit.field('下载地址（选填）', html`<input data-w data-f="speed" type="url" autocapitalize="off" spellcheck="false" placeholder="https://…/100MB.bin">`, null, true)}${Kit.field('每天最多用', unit('megabytes', 'MiB'))}</div></section>
+				<section class="set"><div><h2>云端决策</h2><p>让大模型按历史统计给出分时段策略。连不上时用本地规则。只发送小区代号和统计数字，不含卡号、IMEI 和短信。</p></div><div class="fields">
+				${Kit.check('启用', false, html`data-f="cloud"`)}<div class="full" data-cloud-only>${Kit.seg('接入方式', [['direct','直连模型'],['relay','自建中转']], 'direct', html`data-route`)}</div>
+				<div class="fields full" data-direct>${Kit.field('提供商', html`<select data-w data-f="preset" style="width:200px">${Kit.options([['','选择提供商'], ...presets.map(([v, t]) => [v, t])], '')}</select>`)}
+				<div class="field"><span id="c8-model">模型</span><span class="with-unit"><input data-w data-f="model" aria-labelledby="c8-model" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="模型名称" style="width:240px;max-width:100%;text-align:left"><button type="button" class="btn quiet" data-w data-do="models">看有哪些</button></span><select data-w data-f="picker" aria-label="可用的模型" hidden></select></div>
+				<label class="field full"><span>API 密钥</span><input data-w data-f="key" type="password" style="width:100%;max-width:420px" autocomplete="new-password" spellcheck="false"><small>只写入路由器，页面读不回来</small></label>
+				<div class="full"><button type="button" class="btn" data-w data-do="test">测试连接</button> <small class="muted">用现在填的内容问一次，会用掉少量 token</small><div data-tested role="status"></div></div>
+				<details class="more full" data-more><summary>接口地址与高级选项</summary><div class="fields" style="padding-top:14px">${Kit.field('接口地址', html`<input data-w data-f="base" type="url" autocapitalize="off" spellcheck="false" placeholder="https://…/v1">`, null, true)}${Kit.field('接口协议', html`<select data-w data-f="protocol">${Kit.options(protocols)}</select>`)}
+				${Kit.field('JSON 格式', html`<select data-w data-f="json">${Kit.options(jsonModes)}</select>`)}${Kit.field('推理强度', html`<select data-w data-f="effort">${Kit.options(efforts)}</select>`)}<div class="full" data-has-key>${Kit.check('保存时清除已存的密钥', false, html`data-f="dropKey"`)}</div></div></details></div>
+				<div class="fields full" data-relay>${Kit.field('中转地址', html`<input data-w data-f="relay" type="url" autocapitalize="off" spellcheck="false" placeholder="https://relay.example.com">`, '由中转服务调用模型，路由器上不存模型密钥', true)}${Kit.field('中转令牌', html`<input data-w data-f="token" type="password" style="width:100%;max-width:420px" autocomplete="new-password">`, null, true)}<div class="full" data-has-token>${Kit.check('保存时清除已存的令牌', false, html`data-f="dropToken"`)}</div></div></div></section>${Kit.savebar}`;
 		}
-		detectPreset();
-
-		const keyField = field('API 密钥', apiKey, '只写入路由器，不会回显；留空表示保留已保存的密钥', true);
-		const clearKeyField = field('清除已保存的密钥', clearKey);
-		const tokenField = field('中转令牌', token, '由你的中转服务签发；留空表示保留', true);
-		const clearTokenField = field('清除已保存的令牌', clearToken);
-		const pickerField = field('可用模型', picker, null, true);
-		pickerField.append(pickerNote);
-		pickerField.hidden = true;
-		function secrets() {
-			apiKey.placeholder = s.provider_api_key_configured ? '已保存；留空保留' : '粘贴 API Key';
-			token.placeholder = s.cloud_token_configured ? '已保存；留空保留' : '中转令牌';
-			clearKeyField.hidden = !s.provider_api_key_configured;
-			clearTokenField.hidden = !s.cloud_token_configured;
-		}
-		secrets();
-
-		const cloudBody = E('div',{class:'c8o-stackform'});
-		const directBody = E('div',{class:'c8o-fields'});
-		const relayBody = E('div',{class:'c8o-fields'});
+		const panel = $('[data-page="settings"]', root), f = key => $('[data-f="' + key + '"]', panel), route = $('[data-route]', panel);
+		const form = Kit.track(panel, () => [...$$('[data-f]:not([data-f="picker"])', panel).map(n => n.type === 'checkbox' ? n.checked : n.value.trim()), Kit.chosen(route)]);
 		function layout() {
-			cloudBody.hidden = !cloud.checked;
-			directBody.hidden = cloudMode.value !== 'direct';
-			relayBody.hidden = cloudMode.value !== 'relay';
-			const name = presets.find(([v]) => v === preset.value)?.[1];
-			summary.replaceChildren(...(!cloud.checked ? [Kit.badge('未启用','neutral'), t('只用本地规则决策')] :
-				cloudMode.value === 'relay' ? [Kit.badge('自建中转','info'), t(cloudUrl.value.trim() ? originOf(cloudUrl.value.trim()) || cloudUrl.value.trim() : '未填写中转地址')] :
-				[Kit.badge(name || '未选择提供商', name ? 'info' : 'warning'), t(model.value.trim() || '未选择模型')]));
+			const on = f('cloud').checked, direct = Kit.chosen(route) === 'direct';
+			$('[data-cloud-only]', panel).hidden = !on;
+			$('[data-direct]', panel).hidden = !on || !direct;
+			$('[data-relay]', panel).hidden = !on || direct;
+			$('[data-has-key]', panel).hidden = !s.provider_api_key_configured;
+			$('[data-has-token]', panel).hidden = !s.cloud_token_configured;
+			f('key').placeholder = s.provider_api_key_configured ? '已保存，留空则保留' : '';
+			f('token').placeholder = s.cloud_token_configured ? '已保存，留空则保留' : '';
 		}
-
-		// A saved key must never be replayed to a different host than the one it was saved for.
-		function keyFor(url) {
-			const typed = apiKey.value.trim();
-			if (typed || clearKey.checked || !s.provider_api_key_configured) return clearKey.checked ? '' : typed;
-			const saved = originOf(s.provider_base_url);
-			if (saved && originOf(url) !== saved)
-				throw new Error('接口地址已换到其他服务，请重新填写 API 密钥（已保存的密钥不会发往新地址）');
-			return '';
+		function detect() { const url = normal(f('base').value); f('preset').value = presets.find(([, , , u]) => u && normal(u) === url)?.[0] || (url ? 'custom' : ''); }
+		function fill() {
+			const quiet = (s.quiet_hours || '-').split('-');
+			for (const [key, value] of Object.entries({decision:s.decision_minutes ?? 5, dwell:s.min_dwell_minutes ?? 45, gain:s.gain_percent ?? 15, quiet0:quiet[0], quiet1:quiet[1], speed:s.speedtest_url || '', megabytes:s.speedtest_daily_mb ?? 300,
+				model:s.provider_model || '', base:s.provider_base_url || '', protocol:s.provider_protocol || protocols[0][0], json:s.provider_json_mode || 'prompt', effort:s.provider_effort || '', relay:s.cloud_url || '', key:'', token:''})) f(key).value = value;
+			f('cloud').checked = !!s.cloud_enabled;
+			f('dropKey').checked = f('dropToken').checked = false;
+			f('picker').hidden = true;
+			Kit.choose(route, s.cloud_mode === 'relay' ? 'relay' : 'direct');
+			detect();
+			if (f('preset').value === 'custom') $('[data-more]', panel).open = true;
+			layout();
+			form.reset();
 		}
+		for (const type of ['change','choose']) panel.addEventListener(type, layout);
+		f('base').addEventListener('input', detect);
+		f('preset').addEventListener('change', () => {
+			const [, , protocol, base] = presets.find(([v]) => v === f('preset').value) || [];
+			if (protocol == null) return;
+			f('protocol').value = protocol;
+			f('base').value = base;
+			f('picker').hidden = true;
+			if (!base) { $('[data-more]', panel).open = true; f('base').focus(); }
+			form.show();
+		});
+		f('picker').addEventListener('change', () => { if (f('picker').value) { f('model').value = f('picker').value; form.show(); } });
 		function endpoint() {
-			const url = baseUrl.value.trim();
-			if (!/^https?:$/.test((() => { try { return new URL(url).protocol; } catch (e) { return ''; } })()))
-				throw new Error('请填写有效的接口地址，例如 https://api.example.com/v1');
+			const url = f('base').value.trim();
+			if (!/^https?:\/\/[^\s/]+/.test(url)) { $('[data-more]', panel).open = true; throw new Error('先选提供商，或者填接口地址'); }
 			return url;
 		}
-		function requireModel() {
-			const name = model.value.trim();
-			if (!name) throw new Error('请先填写或选择模型');
-			return name;
+		// A saved key must never be replayed to a different host than the one it was saved for.
+		function keyFor(url, saving) {
+			const typed = f('key').value.trim();
+			if (saving && f('dropKey').checked) return '';
+			if (typed || !s.provider_api_key_configured) return typed;
+			if (origin(url) !== origin(s.provider_base_url)) throw new Error('接口换了服务，要重新填 API 密钥。原来的密钥不会发到新地址');
+			return '';
 		}
-
-		const fetchModels = Kit.action('获取模型列表', async () => {
-			const url = endpoint();
-			const result = await checked(rpcModels(protocol.value, url, keyFor(url)));
-			const list = (result.models || []).filter(m => m && m.id);
-			picker.replaceChildren(E('option',{value:''},['— 从列表选择（共 ' + list.length + ' 个）—']),
-				...list.map(m => E('option',{value:m.id},[m.name && m.name !== m.id ? m.name + '（' + m.id + '）' : m.id])));
-			picker.value = list.some(m => m.id === model.value.trim()) ? model.value.trim() : '';
-			pickerField.hidden = !list.length;
-			pickerNote.textContent = result.truncated ? '列表较长，只显示了前一部分；找不到可直接手动输入。' : '';
-			if (!list.length) Kit.notice('该服务没有返回模型列表，请手动输入模型名称。','warning');
-		},{disabled:!writable, busyLabel:'获取中…'});
-		const testModel = Kit.action('测试连接', async () => {
-			const url = endpoint(), name = requireModel(), key = keyFor(url);
-			testResult.hidden = false;
-			testResult.setAttribute('data-tone','neutral');
-			testResult.replaceChildren(E('p',{},'正在用当前填写的配置发送一次样例决策…'));
-			try {
-				const r = await checked(rpcTest(protocol.value, url, name, key, jsonMode.value, effort.value));
-				const p = r.policy || {}, u = r.usage || {};
-				const slots = (p.slots || []).map(x => x.hours + ' ' + (x.prefer || []).map(v => v === 'unlock' ? '自动选网' : v).join(' > '));
-				testResult.setAttribute('data-tone','success');
-				testResult.replaceChildren(
-					E('div',{class:'c8o-result-head'},[Kit.badge('连接成功','success'),
-						E('strong',{},[r.latency_ms != null ? r.latency_ms + ' ms' : '']), E('small',{class:'c8o-muted'},[name])]),
-					E('p',{},['样例决策：', E('q',{},[p.explain || '（模型未给出说明）'])]),
-					E('small',{class:'c8o-muted'},[words(p.ttl_min ? '策略有效 ' + p.ttl_min + ' 分钟' : null, slots.join('；'),
-						u.input != null ? 'token 输入 ' + u.input + ' / 输出 ' + (u.output ?? 0) + (u.cache_read ? ' / 缓存 ' + u.cache_read : '') : null)]));
-			} catch (error) {
-				testResult.setAttribute('data-tone','danger');
-				testResult.replaceChildren(E('div',{class:'c8o-result-head'},[Kit.badge('连接失败','danger')]),
-					E('p',{},[error.message || String(error)]));
-			}
-		},{disabled:!writable, busyLabel:'测试中…'});
-
-		preset.addEventListener('change', () => {
-			const hit = presets.find(([v]) => v === preset.value);
-			if (!hit) return;
-			protocol.value = hit[2];
-			if (hit[3]) baseUrl.value = hit[3];
-			else if (presets.some(([,,, u]) => u && normalUrl(u) === normalUrl(baseUrl.value))) baseUrl.value = '';
-			pickerField.hidden = true;
-			testResult.hidden = true;
-			if (!hit[3]) baseUrl.focus();
-		});
-		baseUrl.addEventListener('input', () => { detectPreset(); pickerField.hidden = true; });
-		picker.addEventListener('change', () => {
-			if (!picker.value) return;
-			model.value = picker.value;
-			model.dispatchEvent(new Event('input',{bubbles:true}));
-		});
-
-		directBody.append(
-			field('提供商', preset, '选择后自动填入协议和接口地址，仍可修改'),
-			field('接口协议', protocol),
-			field('接口地址', baseUrl, null, true),
-			keyField, clearKeyField,
-			E('div',{class:'c8o-inline c8o-wide'},[field('模型', model), fetchModels]),
-			pickerField,
-			E('div',{class:'c8o-test c8o-wide'},[testModel,
-				E('small',{class:'c8o-hint'},'用当前填写（尚未保存）的配置跑一次样例决策，会消耗少量 token。')]),
-			E('div',{class:'c8o-wide'},testResult),
-			E('details',{class:'c8o-advanced c8o-wide'},[E('summary',{},'高级选项'),
-				E('div',{class:'c8o-fields'},[
-					field('JSON 约束方式', jsonMode, '服务不支持结构化输出时选“提示词约束”'),
-					field('推理强度', effort, '仅对支持推理强度的模型生效')])]));
-		relayBody.append(field('中转地址（HTTPS）', cloudUrl, '中转服务负责调用模型，路由器不保存模型密钥', true),
-			tokenField, clearTokenField);
-		cloudBody.append(cloudMode.node, directBody, relayBody);
-
-		function group(title, intro, body) {
-			return E('section',{class:'c8o-group'},[E('div',{class:'c8o-group-intro'},[E('h4',{},[title]), ...intro]),
-				E('div',{class:'c8o-group-body'}, body)]);
+		function modelName() {
+			const text = f('model').value.trim();
+			if (!text) throw new Error('先填模型名称');
+			return text;
 		}
-
-		const dirty = E('p',{class:'c8o-dirty', 'aria-live':'polite'});
-		const form = E('div',{class:'c8o-settings-body'});
-		const snapshot = () => JSON.stringify(controls.map(c => c.type === 'checkbox' || c.type === 'radio' ? c.checked : c.value));
-		let clean = snapshot();
-		function markDirty() {
-			layout();
-			const changed = snapshot() !== clean;
-			dirty.setAttribute('data-dirty', changed ? 'true' : 'false');
-			dirty.textContent = !writable ? '只读账号：可以查看，不能修改' : changed ? '有未保存的修改' : '设置与路由器一致';
+		async function models() {
+			const url = endpoint(), reply = await C.call('optModels', f('protocol').value, url, keyFor(url)), list = (reply.models || []).filter(m => m?.id);
+			if (!list.length) throw new Error('这个服务没有返回模型列表，直接填名称就行');
+			Kit.paint(f('picker'), Kit.options([['', '共 ' + list.length + ' 个' + (reply.truncated ? '，只列出前面一部分' : '')], ...list.map(m => [m.id, m.name && m.name !== m.id ? m.name + '（' + m.id + '）' : m.id])], f('model').value.trim()));
+			f('picker').hidden = false;
 		}
-		form.addEventListener('input', markDirty);
-		form.addEventListener('change', markDirty);
+		async function test() {
+			const url = endpoint(), box = $('[data-tested]', panel);
+			Kit.paint(box, '');
+			const reply = await C.call('optTestModel', f('protocol').value, url, modelName(), keyFor(url), f('json').value, f('effort').value);
+			const slots = (reply.policy?.slots || []).map(slot => slot.hours + ' ' + (slot.prefer || []).map(v => v === 'unlock' ? '自动选网' : v).join(' > ')).join('；');
+			Kit.paint(box, html`<p style="margin-top:12px"><span class="ok-dot">${Kit.icons.check}连接成功${reply.latency_ms != null ? '，用了 ' + (reply.latency_ms / 1000).toFixed(1) + ' 秒' : ''}</span></p><p class="muted" style="margin-top:4px">样例回答：${reply.policy?.explain || '没有给出说明'}${slots ? '（' + slots + '）' : ''}</p>`);
+		}
+		// saveOptimizer always takes the whole set; blank secrets keep what the router has.
+		async function store(change = {}) {
+			if (!loaded) throw new Error(C.unread);
+			edits++;
+			const v = {...s, ...change};
+			return C.call('saveOptimizer', v.mode || 'off', v.decision_minutes ?? 5, v.min_dwell_minutes ?? 45, v.gain_percent ?? 15, v.quiet_hours || '', v.speedtest_url || '', v.speedtest_daily_mb ?? 300,
+				!!v.cloud_enabled, v.cloud_mode || 'direct', v.cloud_url || '', change.token || '', !!change.dropToken, v.provider_protocol || protocols[0][0], v.provider_base_url || '', v.provider_model || '', change.key || '', !!change.dropKey, v.provider_json_mode || 'prompt', v.provider_effort || '')
+				.then(reply => { s = {...s, ...reply.settings}; }).finally(() => { edits++; });
+		}
+		async function save() {
+			const start = f('quiet0').value.trim(), end = f('quiet1').value.trim(), direct = Kit.chosen(route) === 'direct', cloud = f('cloud').checked;
+			const change = {decision_minutes:Kit.number(f('decision'), '判断间隔', 1, 30), min_dwell_minutes:Kit.number(f('dwell'), '停留时间', 10, 720), gain_percent:Kit.number(f('gain'), '要好多少', 5, 100)};
+			if (!start !== !end) throw new Error('勿扰时段的开始和结束都要填，或者都留空');
+			change.quiet_hours = start ? hour(Kit.number(f('quiet0'), '勿扰开始', 0, 23)) + '-' + hour(Kit.number(f('quiet1'), '勿扰结束', 0, 24)) : '';
+			if (start && Number(start) === Number(end)) throw new Error('勿扰开始和结束不能是同一个点');
+			change.speedtest_url = f('speed').value.trim();
+			if (change.speedtest_url && !/^https?:\/\/[^\s/]+\S*$/.test(change.speedtest_url)) throw new Error('下载地址要以 http:// 或 https:// 开头');
+			change.speedtest_daily_mb = Kit.number(f('megabytes'), '每天测速流量', 0, 2048);
+			Object.assign(change, {cloud_enabled:cloud, cloud_mode:direct ? 'direct' : 'relay', cloud_url:f('relay').value.trim(), token:f('token').value.trim(), dropToken:f('dropToken').checked, provider_protocol:f('protocol').value, provider_base_url:f('base').value.trim(),
+				provider_model:f('model').value.trim(), provider_json_mode:f('json').value, provider_effort:f('effort').value, dropKey:f('dropKey').checked});
+			if (cloud && !direct && !/^https:\/\/[^\s/]+/.test(change.cloud_url)) throw new Error('中转地址要以 https:// 开头');
+			if (cloud && direct) { endpoint(); modelName(); }
+			if (!change.token && !change.dropToken && s.cloud_token_configured && change.cloud_url && origin(change.cloud_url) !== origin(s.cloud_url)) throw new Error('中转换了地址，要重新填令牌。原来的令牌不会发到新地址');
+			change.key = change.provider_base_url ? keyFor(change.provider_base_url, true) : f('key').value.trim();
+			await store(change);
+			fill();
+			Kit.toast('已保存');
+			refresh();
+		}
+		function undo() { fill(); }
 
-		const save = Kit.action('保存优化设置', async () => {
-			if (!quiet.reportValidity()) throw new Error('勿扰时段格式为 23-07');
-			if (speedUrl.value.trim() && !speedUrl.reportValidity()) throw new Error('测速下载地址无效');
-			const values = [mode.value, integer(decision,'决策周期'), integer(dwell,'最短停留'), integer(gain,'切换所需收益'),
-				quiet.value.trim(), speedUrl.value.trim(), integer(speedMb,'每日测速流量上限')];
-			if (cloud.checked && cloudMode.value === 'relay' && !/^https:\/\//.test(cloudUrl.value.trim()))
-				throw new Error('请填写以 https:// 开头的中转地址');
-			let key = apiKey.value.trim();
-			if (cloud.checked && cloudMode.value === 'direct') {
-				key = keyFor(endpoint());
-				requireModel();
-			}
-			const result = await checked(rpcSave(...values, cloud.checked, cloudMode.value, cloudUrl.value.trim(),
-				token.value.trim(), clearToken.checked, protocol.value, baseUrl.value.trim(), model.value.trim(),
-				key, clearKey.checked, jsonMode.value, effort.value));
-			s = Object.assign({}, s, result.settings || {});
-			apiKey.value = token.value = '';
-			clearKey.checked = clearToken.checked = false;
-			secrets();
-			clean = snapshot();
-			markDirty();
-			Kit.notice('优化设置已保存。','success');
-		},{disabled:!writable, kind:'apply', busyLabel:'保存中…'});
+		/* ---------- mode and commands ---------- */
+		async function change(value) {
+			await store({mode:value});
+			Kit.toast(value === 'off' ? '已关闭，不再学习和切换' : value === 'auto' ? '已改成自动' : '已改成只建议，不会改动网络');
+			await refresh();
+		}
+		async function setMode(value) {
+			const before = s.mode || 'off';
+			if (value !== 'auto') return Kit.run(null, () => change(value), error => { Kit.choose(mode, before); Kit.toast(Kit.message(error), true); });
+			if (!await Kit.ask('改成自动？', '有更好的小区时会自己换过去，每次断网几十秒。换过去先试运行 15 分钟，变差就退回。', '改成自动', false, () => change('auto'))) Kit.choose(mode, before);
+		}
+		mode.addEventListener('choose', event => setMode(event.detail.value));
+		function release() {
+			const locked = st.config?.label && st.config.label !== '自动选网';
+			Kit.ask(locked || st.trial ? '解除小区锁定，并暂停 24 小时？' : '暂停 24 小时？', (locked || st.trial ? '模组会重新选小区，可能断网几秒。' : '') + '暂停期间不会自动换小区，随时可以恢复。', locked || st.trial ? '解除并暂停' : '暂停', false, async () => {
+				await C.call('optCommand', 'release', '');
+				Kit.toast('已提交，几秒内生效');
+				window.setTimeout(refresh, 6000);
+			});
+		}
+		async function resume() {
+			await C.call('optCommand', 'resume', '');
+			Kit.toast('已恢复自动优化');
+			window.setTimeout(refresh, 6000);
+		}
+		async function speed() { Kit.toast('下载 ' + (await C.call('optCommand', 'speedtest', '')).mbps + ' Mbps'); }
 
-		form.append(
-			group('运行策略',[E('p',{class:'c8o-muted'},'优化器多久判断一次、切换需要多大把握。'),
-				E('p',{class:'c8o-note'},'采样只保存在内存，统计表每 24 小时写一次闪存，正常关机时再写一次。')],
-				[mode.node, E('div',{class:'c8o-fields'},[
-					field('决策周期（分钟）', decision, '每隔多久评估一次，1–30'),
-					field('切换后最短停留（分钟）', dwell, '切换后至少保持多久，10–720'),
-					field('切换所需收益（%）', gain, '候选小区要好多少才切换，5–100'),
-					field('勿扰时段', quiet, '这段时间不主动切换，留空不限制')])]),
-			group('主动测速',[E('p',{class:'c8o-muted'},'空闲时下载一段文件测真实速度，作为候选小区的参考。会消耗流量。')],
-				[E('div',{class:'c8o-fields'},[
-					field('测速下载地址', speedUrl, '可下载的大文件地址；留空则不主动测速', true),
-					field('每日测速流量上限（MiB）', speedMb, '0 表示不测速，最多 2048')])]),
-			group('模型与云端',[E('p',{class:'c8o-muted'},'可选。让大模型按历史统计给出分时段策略；云端不可用时自动退回本地规则。'),
-				summary,
-				E('p',{class:'c8o-note c8o-privacy'},'只发送加盐哈希后的小区代号和统计数据，不上传卡号、IMEI 和短信。API 密钥只保存在路由器上，页面不会回显。')],
-				[field('启用云端决策', cloud), cloudBody]));
-		markDirty();
-
-		return Kit.panel(E('div',{class:'c8-panel c8o-page'},[
-			E('div',{class:'c8o-pagehead'},[E('h2',{},'智能优化'),
-				E('p',{class:'c8o-muted'},'学习每个小区在不同时段的表现，自动锁定更好的小区；每次切换先试运行，变差自动回退。')]),
-			E('div',{class:'c8o-grid'},[
-				E('div',{class:'c8o-col c8o-col-main'},[
-					card('c8o-hero','',[
-						E('div',{class:'c8o-hero-top'},[E('span',{class:'c8o-eyebrow'},'当前锁定'), stateBadge]),
-						E('div',{class:'c8o-lockrow'},[lockTitle, lockOwner]),
-						lockDetail,
-						E('div',{class:'c8o-decision'},[E('span',{class:'c8o-eyebrow'},'最近判断'), decisionText, decisionTime]),
-						verdict, trial, pause,
-						E('div',{class:'c8o-actions'},[resume, speed, release]),
-						E('div',{class:'c8o-hero-foot'},[updated,
-							E('small',{class:'c8o-muted'},'在“网络锁定”页手动改锁定后，自动优化暂停 24 小时。')])
-					]),
-					card('c8o-cand','候选小区',[candidates], E('small',{class:'c8o-muted'},'质量按当前时段的历史统计'))
-				]),
-				E('div',{class:'c8o-col c8o-col-side'},[
-					card('c8o-quality','链路质量',[quality.node, qualityWord, kpis, probeDetail]),
-					card('c8o-source','决策来源',[policy])
-				]),
-				card('c8o-insights','数据与分析',tabs('数据与分析',[['本地分析', analysisPanel], ['判断模型', modelPanel],
-					['云端交互', exchangePanel, exchangeCount]]), insightsNote),
-				card('c8o-wifi','无线信道',[
-					E('div',{class:'c8o-wifi-bar'},[
-						E('div',{class:'c8o-field'},[Kit.field('启用无线信道优化', wifiOn)]),
-						E('div',{class:'c8o-field'},[Kit.field('允许 DFS 信道', wifiDfs)]),
-						E('div',{class:'c8o-actions'},[wifiSave, wifiScan, Kit.field('国家或地区', country), countryAction, wifiDiag])]),
-					channelHint, wifiBody, diagBox,
-					E('p',{class:'c8o-note'},'每 30 分钟扫描，干扰降 30% 以上才换；每个频段 6 小时最多换一次，跟随上方工作模式。')],
-					E('small',{class:'c8o-muted'},'干扰分越低越好')),
-				card('c8o-log','决策日志',[timeline], E('small',{class:'c8o-muted'},'最新在上')),
-				E('section',{class:'c8o-card c8o-settings'},[
-					E('div',{class:'c8o-card-head'},[E('h3',{},'优化设置'),
-						E('small',{class:'c8o-muted'},'修改后点底部“保存优化设置”生效')]),
-					form,
-					E('div',{class:'c8o-savebar'},[dirty, save])
-				])
-			])
-		]));
+		function show() {
+			const at = tab();
+			for (const node of $$('[data-page]', root)) node.hidden = node.dataset.page !== at;
+			for (const a of $$('.cu-tabs a', root)) if (a.dataset.tab === at) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+			Kit.choose(mode, s.mode || 'off');
+			if (at === '') showRun(); else if (at === 'why') showWhy(); else if (at === 'wifi') showWifi();
+		}
+		async function refresh() {
+			const before = edits, [a, b, c] = await Promise.all([C.read('optStatus'), C.read('optInsights'), C.read('extrasStatus')]);
+			if (before !== edits) return;       // a save overtook this read
+			data = a.error ? {...data, error:a.error} : a;
+			if (!a.error) { s = a.settings || s; st = a.status || {}; log = a.log || []; }
+			if (!loaded && a.settings) { loaded = true; fill(); }
+			if (!b.error) facts = b;
+			if (!c.error) extra = c;
+			if (!$('dialog[open]', root)) show();
+		}
+		Kit.chart(lanesPlot, drawLanes);
+		Kit.chart(ridgePlot, drawRidges);
+		fill();
+		show();
+		window.addEventListener('hashchange', () => { if (root.isConnected) show(); });
+		C.every(10, root, refresh);
+		return root;
 	}
-});
+}, C.nobuttons));
